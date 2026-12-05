@@ -1,22 +1,25 @@
-// `test` and `verify` start server.ts on an empty scratch database for each test (never Turso),
-// where the team code is `test-code`.
-test "a wrong team code is refused; the right one signs in"
-  type "code" "nope"
+// `test` and `verify` start server.ts on an empty scratch database for each test (never Turso), where
+// admin@example.com belongs to Off By One with the password `test-password`, every emailed code is 123456,
+// and the old team code is `test-code`.
+test "a password signs in; a wrong one is refused; sign-out asks first"
+  type "email" "admin@example.com"
+  type "password" "wrong-password"
   tap "sign-in"
   clock data
-  expect text "sign-in-error" == "Wrong team code."
-  type "code" "test-code"
+  expect text "sign-in-error" == "Wrong email or password."
+  type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
-  expect state code == "test-code"
+  expect state email == "admin@example.com"
+  expect tree missing "upgrade"
   tap "no-stores"
-  expect state nav.tab == "stores"
+  expect text "signed-in-as" == "Signed in as admin@example.com"
   tap "sign-out"
   clock settle
   tap "sign-out-cancel"
   clock settle
-  expect state code == "test-code"
+  expect state email == "admin@example.com"
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
@@ -24,10 +27,115 @@ test "a wrong team code is refused; the right one signs in"
   expect state code == ""
   expect tree has "sign-in"
 
-test "a saved code the server no longer accepts asks again"
+test "a code sent by email sets a new password, which then signs in"
+  tap "start-reset"
+  type "email" "admin@example.com"
+  tap "send-code"
+  clock data
+  expect text "sign-in-prompt" == "Enter the code we sent to admin@example.com and choose a password."
+  // Spaces and words pasted with the code are dropped.
+  type "otp" "Code: 123 456"
+  type "new-password" "short"
+  tap "set-password"
+  clock data
+  expect text "sign-in-error" == "Use at least 10 characters."
+  type "new-password" "a brand new password"
+  tap "set-password"
+  clock data
+  clock settle
+  expect state email == "admin@example.com"
+  tap "sign-out"
+  clock settle
+  tap "sign-out-confirm"
+  clock data
+  // The old password no longer works; the new one does.
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  expect text "sign-in-error" == "Wrong email or password."
+  type "password" "a brand new password"
+  tap "sign-in"
+  clock data
+  expect state email == "admin@example.com"
+
+test "Delete Account asks for the password, says why when it fails, and signs out when it works"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "no-stores"
+  // Nothing to press until the password is typed.
+  tap "delete-account"
+  clock settle
+  expect state deletePassword == ""
+  expect disabled "delete-confirm"
+  // A wrong password deletes nothing and says so.
+  type "delete-password" "wrong-password"
+  tap "delete-confirm"
+  clock data
+  expect state email == "admin@example.com"
+  expect text "delete-error" == "Wrong password. Your account wasn’t deleted."
+  fail fetch "http://127.0.0.1:8787"
+  tap "delete-account"
+  clock settle
+  expect state deletePassword == ""
+  type "delete-password" "test-password"
+  tap "delete-confirm"
+  clock data
+  expect state email == "admin@example.com"
+  expect text "delete-error" == "Can’t reach the server. Check your connection and try again."
+  pass fetch "http://127.0.0.1:8787"
+  tap "delete-account"
+  clock settle
+  type "delete-password" "test-password"
+  tap "delete-confirm"
+  clock data
+  expect state code == ""
+  expect tree has "sign-in"
+  // The account is gone, so its password no longer signs in.
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  expect text "sign-in-error" == "Wrong email or password."
+
+test "a saved sign-in the server no longer accepts asks again"
   stored code "old-code"
   clock data
-  expect text "sign-in-error" == "Wrong team code."
+  expect text "sign-in-error" == "You’ve been signed out. Sign in again to keep going."
+
+test "a phone on the old team code keeps its waiting taps when it signs in with email"
+  stored code "test-code"
+  request POST "/stores" {"name": "Downtown"} as test-code
+  request POST "/products" {"name": "Decaf"} as test-code
+  clock +10000
+  clock data
+  clock settle
+  expect tree has "upgrade"
+  prefer online false
+  fail fetch "http://127.0.0.1:8787"
+  tap "plus-1"
+  clock data
+  tap "plus-1"
+  clock data
+  expect text "sync-label" == "Offline · 2 waiting"
+  pass fetch "http://127.0.0.1:8787"
+  tap "start-upgrade"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  prefer online true
+  clock +1
+  clock data
+  // Sent under the new sign-in: without the move they would sit under the old code, never sent.
+  expect state email == "admin@example.com"
+  expect tree missing "upgrade"
+  expect text "sync-label" == "Saved"
+  expect text "count-1" == "2"
 
 test "count stock, see what needs restocking, type a count and undo it"
   stored code "test-code"
@@ -190,7 +298,8 @@ test "a store and a product added offline take taps and a typed count, and reach
   clock settle
   tap "sign-out-confirm"
   clock data
-  type "code" "test-code"
+  type "email" "admin@example.com"
+  type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
@@ -278,7 +387,8 @@ test "a typed count the server refused offers no Undo, and signing out forgets t
   clock settle
   tap "sign-out-confirm"
   clock data
-  type "code" "test-code"
+  type "email" "admin@example.com"
+  type "password" "test-password"
   tap "sign-in"
   clock data
   expect text "sync-label" == "Saved"
@@ -349,11 +459,12 @@ test "offline taps count in the store's totals; signing out warns and forgets th
   expect state stores.items.0.low == 1
   tap "sign-out"
   clock settle
-  expect text "sign-out-message" == "2 changes on this device haven’t reached the server yet and will be lost. You’ll need the team code to sign in again."
+  expect text "sign-out-message" == "2 changes on this device haven’t reached the server yet and will be lost."
   tap "sign-out-confirm"
   clock data
   pass fetch "http://127.0.0.1:8787"
-  type "code" "test-code"
+  type "email" "admin@example.com"
+  type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle

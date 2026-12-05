@@ -1,6 +1,7 @@
 // The coffee inventory app on Exact: the React Native app's behaviour and colours (app.forma),
 // laid out as a web app: tabs across the top, a readable centred width, a store dropdown.
-// Data comes from server.ts (Turso), behind a shared team code.
+// Data comes from server.ts (Turso). People sign in with email and password; phones from before
+// still hold the old shared team code, which keeps working until they sign in.
 use EmptyState from "exact:content"
 use sync, SyncEvent from "@exact/background"
 
@@ -68,15 +69,36 @@ shape Reply
   ok: bool
   error: string
 
+// A sign-in: the session token the app then sends as the team code was.
+shape Session
+  ok: bool
+  error: string
+  token: string
+
 fn replyError(r: option<Reply>): string = match r { case some(x) => x.error, case none => "" }
 // At or below this count a product needs restocking.
 fn isLow(n: number): bool = n <= 3
 
 component App
   // Kept across launches, as the React Native app keeps them in AsyncStorage.
+  // The session token from email sign-in, or the old team code on a phone signed in before it.
   state code = "" persist
+  // Who signed in; "" while `code` is the old team code.
+  state email = "" persist
   state picked = "" persist
-  state draftCode = ""
+  state draftEmail = ""
+  state draftPassword = ""
+  state draftOtp = ""
+  // The password typed to confirm Delete Account.
+  state deletePassword = ""
+  // Setting a first password or a forgotten one, with a 6-digit code sent by email.
+  state resetting = false
+  // The address the code went to; "" while asking for the address.
+  state codeSentTo = ""
+  // No error shows after switching between signing in and setting a password, until the next try.
+  state quiet = true
+  // Signing in with email over the old team code, from the bar that asks for it.
+  state upgrading = false
   state needsOnly = false
   state storeQuery = ""
   state newProduct = ""
@@ -108,7 +130,9 @@ component App
   derive current = stores.items.map(s => s.id).includes(picked) ? picked : match first(stores.items) { case some(s) => s.id, case none => "" }
   derive currentName = match first(stores.items.filter(s => s.id == current)) { case some(s) => s.name, case none => "" }
   resource stock = loadStock(code, current) as shape Stock else empty()
-  mutation checked as shape Reply then afterCheck
+  mutation asked as shape Reply then afterAsk
+  mutation verified as shape Session then afterVerify
+  mutation deleted as shape Reply then afterDelete
   // Taps overlap: each +/− and typed count is its own write, shown at once by app.ts's overlay.
   mutation adjusted as shape Reply parallel refreshes stock, stores
   mutation counted as shape Reply parallel refreshes stock, stores
@@ -121,7 +145,19 @@ component App
   // A saved code the server no longer accepts sends the person back to sign in.
   derive denied = stores.code == code and stores.denied
   derive signedIn = code != "" and not denied
-  derive signInError = replyError(checked) != "" ? replyError(checked) : denied ? "Wrong team code." : ""
+  // Still on the old team code: everything works, and a bar asks for email sign-in.
+  derive legacy = signedIn and email == ""
+  derive verifiedToken = match verified { case some(v) => v.token, case none => "" }
+  derive verifyError = match verified { case some(v) => v.error, case none => "" }
+  derive signInError = (denied and quiet ? "You’ve been signed out. Sign in again to keep going."
+    : quiet ? "" : verifyError != "" ? verifyError : replyError(asked))
+  derive typedEmail = draftEmail.trim().toLowerCase()
+  // One string a line: a scanner reads `password." : …` on one line as a password being assigned.
+  derive signInPrompt = (not resetting
+    ? "Sign in with your email and password."
+    : codeSentTo == ""
+    ? "New here, or forgot your password? We’ll email you a code to set one."
+    : `Enter the code we sent to ${codeSentTo} and choose a password.`)
   derive saving = pending(adjusted) or pending(counted) or pending(added) or pending(removed)
   // Why the latest save failed. An older failure of another kind (a delete) no longer shows once later saves work.
   derive saveError = (lastWrite == "adjusted" ? replyError(adjusted) : lastWrite == "counted" ? replyError(counted)
@@ -166,25 +202,86 @@ component App
   action follow(url: string)
     nav = go(nav, url)
 
-  action editCode(v: string)
-    draftCode = v
+  action editEmail(v: string)
+    draftEmail = v
+  action editPassword(v: string)
+    draftPassword = v
+  // Digits only, as the code is: a pasted "123 456" or "Code: 123456" still works.
+  action editOtp(v: string)
+    draftOtp = v.split("").filter(c => "0123456789".includes(c)).join("")
+  // `code` goes along so app.ts moves this device's waiting changes to the new sign-in first.
   action signIn
-    if draftCode.trim() != "" and not pending(checked)
-      send checked = checkCode(draftCode.trim())
-  // Asks first: on a shared device, the person may not know the team code to sign back in.
+    if typedEmail.includes("@") and draftPassword != "" and not pending(verified)
+      send verified = signIn(typedEmail, draftPassword, code)
+      quiet = false
+  // Return in the email field: sends the code while setting a password, else signs in.
+  action submitEmail
+    if resetting
+      askCode()
+    else
+      signIn()
+  action startReset
+    resetting = true
+    codeSentTo = ""
+    quiet = true
+  action endReset
+    resetting = false
+    codeSentTo = ""
+    quiet = true
+  action askCode
+    if typedEmail.includes("@") and not pending(asked)
+      send asked = sendCode(typedEmail)
+      quiet = false
+  action afterAsk
+    if replyError(asked) == ""
+      codeSentTo = typedEmail
+      draftOtp = ""
+      draftPassword = ""
+      quiet = true
+  action setPassword
+    if draftOtp.length == 6 and draftPassword != "" and not pending(verified)
+      send verified = setPassword(codeSentTo, draftOtp, draftPassword, code)
+      quiet = false
+  action afterVerify
+    if verifiedToken != ""
+      code = verifiedToken
+      email = typedEmail
+      codeSentTo = ""
+      draftOtp = ""
+      draftPassword = ""
+      draftEmail = ""
+      resetting = false
+      upgrading = false
+      quiet = true
+  action startUpgrade
+    upgrading = true
+  action cancelUpgrade
+    upgrading = false
+    endReset()
+  // Asks first: changes not yet on the server are lost with the device's copy.
   action askSignOut
     showModal("sign-out")
-  // Forgets the saved code on this device; the sign-in screen shows again.
+  // Ends the session on the server and forgets it on this device; the sign-in screen shows again.
   action signOut
-    send cleared = clearDevice()
+    send cleared = clearDevice(code)
     code = ""
+    email = ""
     undoShown = false
     // So the next person doesn't see this one's failed save as "Not saved".
     lastWrite = ""
-  action afterCheck
-    if replyError(checked) == ""
-      code = draftCode.trim()
-      draftCode = ""
+  action askDelete
+    deletePassword = ""
+    showModal("delete-account")
+  action editDeletePassword(v: string)
+    deletePassword = v
+  // The server refuses a delete without the account's password.
+  action deleteAccount
+    if deletePassword != "" and not pending(deleted)
+      send deleted = deleteAccount(code, deletePassword)
+  action afterDelete
+    deletePassword = ""
+    if replyError(deleted) == ""
+      signOut()
 
   // On the web the store button opens the dropdown itself (popovertarget); elsewhere, the sheet route.
   action openStores
@@ -323,6 +420,13 @@ component App
                     if (failed and lastWrite != "added") or stock.dropped != "" or offline
                       text ((failed and lastWrite != "added") ? saveError : stock.dropped != "" ? stock.dropped : "Can’t reach the server, so this may be out of date. Trying again every 10 seconds.")
                         role="alert" testId="notice" font-size="0.875rem" color="out.ink" background-color="out.fill" padding="8px 16px"
+                    // A phone still on the old shared code: it keeps working, and this asks for email sign-in.
+                    if legacy
+                      row align-items="center" flex-wrap="wrap" gap="8px" padding="8px 16px" background-color="surface.tint" testId="upgrade"
+                        text "The shared team code is going away. Sign in with your email to keep access." font-size="0.875rem" color="ink" flex="1 1 12rem"
+                        button press=startUpgrade testId="start-upgrade" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
+                          padding="0px 12px" border="none" border-radius="6px" background-color="brand"
+                          text "Sign in with email" font-size="0.875rem" font-weight=600 color="ink.on-brand"
                     if t.name == "stock"
                       if stores.items.length == 0
                         // A failed first load is not an empty list: the notice says why nothing shows.
@@ -421,6 +525,16 @@ component App
                             for it in (t.name == "products" ? products.items : stores.items) key=it.id
                               row delete=askRemove(t.name, it.id, it.name) testId=`${t.name}-${it.id}`
                                 text it.name overflow-wrap="break-word"
+                      // Under the stores, out of the way: rarely used, but Apple requires it in the app.
+                      if t.name == "stores" and email != ""
+                        row padding="12px 16px" border-top="1px solid" border-top-color="line.list"
+                          text `Signed in as ${email}` font-size="0.875rem" color="ink.muted" flex=1 min-width=0 overflow-wrap="break-word" testId="signed-in-as"
+                          button press=askDelete testId="delete-account" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px"
+                            padding="0px 12px" margin-right="-12px" border="none" border-radius="8px" background-color="transparent"
+                            text "Delete Account" font-size="0.875rem" color="ink.delete"
+                        // The dialog has closed by now, so a delete that failed says so here.
+                        if not pending(deleted) and replyError(deleted) != ""
+                          text replyError(deleted) role="alert" font-size="0.875rem" color="ink.delete" padding="0px 16px 12px" testId="delete-error"
       // The tabs. On the web, a web app's row across the top (order -1), centred to the content's width.
       // On a phone, left to the platform: iOS's tab bar at the bottom, in reach of a thumb.
       // accent-color tints the selected tab (and each tab's screen) in the brand brown, not iOS's blue.
@@ -441,25 +555,67 @@ component App
             button role="tab" aria-controls=`panel-${t.name}` aria-selected=(nav.tab == t.name) press=tab(t.name) testId=`tab-${t.name}`
               image (t.name == "stock" ? "symbol:package" : t.name == "products" ? "symbol:list" : "symbol:icon.storefront")
               text (t.name == "stock" ? "Stock" : t.name == "products" ? "Products" : "Stores")
-      if not signedIn
+      if not signedIn or upgrading
         // A root overlay over the hidden tabs (after them, positioned): iOS draws the tabs' native
         // container over anything beside the routes, so a sign-in in the flow would be covered.
         column position="absolute" inset=0 display="flex" background-color="surface"
-          // A compact sign-in form, centred in the window.
+          // A compact sign-in form, centred in the window. Signing in is email and password; setting a
+          // first password or a forgotten one is the email, then the 6-digit code sent to it with a new password.
           column flex=1 justify-content="center" width="100%" max-width="24rem" margin="0px auto" box-sizing="border-box" padding="24px"
             text "Consign" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong" margin-bottom="4px"
-            text "Enter your team code to see store inventory." font-size="0.9375rem" color="ink.muted" margin-bottom="16px"
-            // A phone stacks the field over a full-width button, in easy reach of a thumb; the web keeps one row.
-            row flex-direction=(host.web ? "row" : "column") gap=(host.web ? "8px" : "12px")
-              input type="password" value=draftCode input=editCode submit=signIn placeholder="Team code"
-                aria-label="Team code" autocapitalize="none" autocorrect="off" enterkeyhint="go" testId="code" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
-                font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
-                ::placeholder
-                  color="ink.muted"
-              button press=signIn testId="sign-in" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
-                display="flex" align-items="center" justify-content="center"
-                border="none" border-radius="6px" background-color="brand"
-                text "Sign in" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+            text signInPrompt
+              font-size="0.9375rem" color="ink.muted" margin-bottom="16px" testId="sign-in-prompt"
+            column gap="12px"
+              if not resetting or codeSentTo == ""
+                input type="email" value=draftEmail input=editEmail submit=submitEmail placeholder="you@business.com"
+                  aria-label="Email" autocomplete="email" autocapitalize="none" autocorrect="off" enterkeyhint=(resetting ? "send" : "next") testId="email" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+                  font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                  ::placeholder
+                    color="ink.muted"
+              if not resetting
+                input type="password" value=draftPassword input=editPassword submit=signIn placeholder="Password"
+                  aria-label="Password" autocomplete="current-password" enterkeyhint="go" testId="password" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+                  font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                  ::placeholder
+                    color="ink.muted"
+                button press=signIn testId="sign-in" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
+                  display="flex" align-items="center" justify-content="center"
+                  border="none" border-radius="6px" background-color="brand"
+                  text "Sign In" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+              else
+                if codeSentTo == ""
+                  button press=askCode testId="send-code" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
+                    display="flex" align-items="center" justify-content="center"
+                    border="none" border-radius="6px" background-color="brand"
+                    text "Send Code" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+                else
+                  // one-time-code: iOS offers the code from Mail above the keyboard, Android from its autofill.
+                  input value=draftOtp input=editOtp placeholder="123456" inputmode="numeric"
+                    aria-label="Code from the email" autocomplete="one-time-code" enterkeyhint="next" testId="otp" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+                    font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                    ::placeholder
+                      color="ink.muted"
+                  input type="password" value=draftPassword input=editPassword submit=setPassword placeholder="New password, 10 or more characters"
+                    aria-label="New password" autocomplete="new-password" enterkeyhint="go" testId="new-password" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+                    font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                    ::placeholder
+                      color="ink.muted"
+                  button press=setPassword testId="set-password" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
+                    display="flex" align-items="center" justify-content="center"
+                    border="none" border-radius="6px" background-color="brand"
+                    text "Set Password and Sign In" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+            if resetting
+              button press=endReset testId="back-to-sign-in" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
+                margin="4px -12px 0px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
+                text "Back to sign in" font-size="0.875rem" font-weight=500 color="brand"
+            else
+              button press=startReset testId="start-reset" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
+                margin="4px -12px 0px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
+                text "New here or forgot your password?" font-size="0.875rem" font-weight=500 color="brand"
+            if upgrading
+              button press=cancelUpgrade testId="cancel-upgrade" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
+                margin="0px -12px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
+                text "Not now" font-size="0.875rem" font-weight=500 color="brand"
             if signInError != ""
               text signInError font-size="0.875rem" color="ink.delete" margin-top="12px" testId="sign-in-error"
       // The web's store picker: a dropdown as wide as the store button (the content column's 55rem less
@@ -501,13 +657,21 @@ component App
           text "Delete"
       dialog id="sign-out" role="alertdialog" aria-label="Sign out of this device?"
         // Taps not yet on the server are lost with the device's copy, so say how many.
-        text (stock.waiting == 1 ? "1 change on this device hasn’t reached the server yet and will be lost. You’ll need the team code to sign in again."
-          : stock.waiting > 1 ? `${stock.waiting} changes on this device haven’t reached the server yet and will be lost. You’ll need the team code to sign in again.`
-          : "You’ll need the team code to sign in again.") testId="sign-out-message"
+        text (stock.waiting == 1 ? "1 change on this device hasn’t reached the server yet and will be lost."
+          : stock.waiting > 1 ? `${stock.waiting} changes on this device haven’t reached the server yet and will be lost.`
+          : "You’ll need your email and password to sign in again.") testId="sign-out-message"
         button commandfor="sign-out" command="close" testId="sign-out-cancel"
           text "Cancel"
         button press=signOut destructive=true commandfor="sign-out" command="close" testId="sign-out-confirm"
           text "Sign Out"
+      // Apple requires deleting an account from inside the app. The business and its products stay.
+      dialog id="delete-account" role="alertdialog" aria-label="Delete your account?"
+        text `This permanently deletes ${email}: its password, its sign-ins on every device and its place in your business. It can’t be undone. Your business’s products and counts stay. Enter your password to confirm.`
+        input type="password" value=deletePassword input=editDeletePassword placeholder="Password" aria-label="Password" autocomplete="current-password" testId="delete-password"
+        button commandfor="delete-account" command="close" testId="delete-cancel"
+          text "Cancel"
+        button press=deleteAccount disabled=(deletePassword == "") destructive=true commandfor="delete-account" command="close" testId="delete-confirm"
+          text "Delete Account"
 
 // Every tab's title, with whether the last change reached the server (React Native's SyncStatus).
 component Bar

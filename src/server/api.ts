@@ -3,6 +3,8 @@
 // server.ts serves it on 127.0.0.1:8787 for local dev and Exact's tests.
 import type { Client } from '@libsql/client/web';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import type { Auth } from './auth';
+import { OFF_BY_ONE } from './db';
 
 const MAX_COUNT = 1_000_000;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
@@ -15,7 +17,8 @@ const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
 const REMOVED = 'That product or store was removed. The list is up to date now.';
 const removed = () => send({ error: REMOVED }, 409);
-const BOTH_EXIST = 'EXISTS (SELECT 1 FROM stores WHERE id = ?1) AND EXISTS (SELECT 1 FROM products WHERE id = ?2)';
+// The store, and the product in the signed-in organization (its ID at ?<org>).
+const bothExist = (org: number) => `EXISTS (SELECT 1 FROM stores WHERE id = ?1) AND EXISTS (SELECT 1 FROM products WHERE id = ?2 AND org_id = ?${org})`;
 
 // Builds already on phones read row IDs as numbers and refuse a list with any other, so a list they
 // ask for (no `?ids=text`) leaves out the stores and products added by UUID, until they update.
@@ -24,18 +27,19 @@ const forOld = <T extends { id: unknown }>(rows: T[], old: boolean) =>
 
 // Each name with how many products are out (0) and low (1–3) there; products answer 0 for both.
 // Old builds' totals count only the products they see.
-const names = async (db: Client, list: List, old: boolean) =>
+const names = async (db: Client, list: List, old: boolean, org: string) =>
   forOld(
     (
-      await db.execute(
-        list === 'stores'
+      await db.execute({
+        sql: list === 'stores'
           ? `SELECT s.id, s.name,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) = 0), 0) AS out,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) BETWEEN 1 AND ${LOW}), 0) AS low
-             FROM stores s LEFT JOIN products p ON ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
+             FROM stores s LEFT JOIN products p ON p.org_id = ? AND ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
              GROUP BY s.id ORDER BY s.name`
-          : 'SELECT id, name, 0 AS out, 0 AS low FROM products ORDER BY name',
-      )
+          : 'SELECT id, name, 0 AS out, 0 AS low FROM products WHERE org_id = ? ORDER BY name',
+        args: [org],
+      })
     ).rows.map((r) => ({ id: r.id, name: String(r.name), out: Number(r.out), low: Number(r.low) })),
     old,
   );
@@ -55,7 +59,9 @@ type Applied = { r: 'applied' } | { r: 'refused'; error: string } | { r: 'unknow
 // - adjust: adds its delta (a typed count is sent as one too: the typed number less the one shown).
 // - add: a new store or product, whose ID is the change's (a UUID the device made); a name already on
 //   the list, in any case, is refused.
-async function applyChange(db: Client, c: Record<string, unknown>): Promise<Applied> {
+// A product belongs to the signed-in organization (`org`): another organization's products are never
+// found, so changing one is refused as removed. Stores are shared for now (issue #21).
+async function applyChange(db: Client, c: Record<string, unknown>, org: string): Promise<Applied> {
   if (!isKey(c.id)) return { r: 'refused', error: INVALID };
   const { id } = c;
   if (c.kind === 'add') {
@@ -65,13 +71,15 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
     // One statement, so two people adding the same name at once can't both get in.
     // shortcut: SQLite's lower() folds A–Z only, so "Café" and "CAFÉ" both get in; fine for store and product names.
     // shortcut: a resend after the item was deleted adds it again; keep added IDs if that ever happens.
+    // A product's name is taken only within its organization: two farms can both sell "Eggs".
+    const [cols, own, args] = list === 'products' ? [', org_id', ' AND org_id = ?3', [id, name, org]] : ['', '', [id, name]];
     const res = await db.execute({
-      sql: `INSERT INTO ${list} (id, name) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR lower(name) = lower(?2))`,
-      args: [id, name],
+      sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`,
+      args,
     });
     if (res.rowsAffected > 0) return { r: 'applied' };
     // Named as it's stored ("Downtown"), not as typed ("downtown"), so people see which row matches.
-    const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR lower(name) = lower(?2) ORDER BY id = ?1 DESC LIMIT 1`, args: [id, name] });
+    const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}) ORDER BY id = ?1 DESC LIMIT 1`, args });
     const row = same.rows[0];
     // A resend of this add, not another row that happens to have its ID.
     if (row && String(row.id) === id) return String(row.name).toLowerCase() === name.toLowerCase() ? { r: 'applied' } : { r: 'refused', error: INVALID };
@@ -81,14 +89,14 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
   if (!storeId || !productId || !Number.isInteger(delta) || Math.abs(delta as number) > MAX_COUNT) return { r: 'refused', error: INVALID };
   // The count and its history row change together, and only if this ID was never applied.
-  const once = `${BOTH_EXIST} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
+  const once = `${bothExist(6)} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
   const [res] = await db.batch(
     [
       {
         sql: `INSERT INTO stock SELECT ?1, ?2, max(0, ?3) WHERE ${once} ON CONFLICT DO UPDATE SET count = min(?4, max(0, count + ?3))`,
-        args: [storeId, productId, delta as number, MAX_COUNT, id],
+        args: [storeId, productId, delta as number, MAX_COUNT, id, org],
       },
-      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta as number, Date.now(), id] },
+      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta as number, Date.now(), id, org] },
     ],
     'write',
   );
@@ -97,14 +105,241 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
   return seen.rows.length ? { r: 'applied' } : { r: 'refused', error: REMOVED };
 }
 
-// `teamCode` is the one code every device signs in with, sent as `Authorization: Bearer <code>`.
-export async function handle(req: Request, db: Client, teamCode: string): Promise<Response> {
+// Read-only on purpose: no _WRITE scope.
+const SQUARE_SCOPES = 'MERCHANT_PROFILE_READ ITEMS_READ INVENTORY_READ ORDERS_READ';
+const page = (message: string, status = 200, headers: Record<string, string> = {}) =>
+  new Response(`<!doctype html><meta name="viewport" content="width=device-width"><title>Consign</title><p style="font:20px system-ui;margin:2em">${message}</p>`, {
+    status,
+    headers: { 'content-type': 'text/html; charset=utf-8', ...headers },
+  });
+
+// Square OAuth: /square/connect is the approve link, /square/callback its Redirect URL. No team code,
+// because the store owner opens them.
+// shortcut: any Square account can connect; check merchants against stores once sales sync reads them.
+async function square(req: Request, path: string, db: Client): Promise<Response> {
+  const [appId, secret] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET];
+  if (!appId || !secret) return page('Square isn’t set up on this server yet.', 500);
+  const host = process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
+  if (path === '/square/connect') {
+    const state = crypto.randomUUID();
+    // No session=false: Square's emailed sign-in link loses the Allow screen, so owners sign in first.
+    const to = `${host}/oauth2/authorize?${new URLSearchParams({ client_id: appId, scope: SQUARE_SCOPES, state })}`;
+    return new Response(null, { status: 302, headers: { location: to, 'set-cookie': `square_state=${state}; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax` } });
+  }
+  const q = new URL(req.url).searchParams;
+  const clear = { 'set-cookie': 'square_state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' };
+  if (q.get('error')) return page('Square access wasn’t approved, so nothing was connected. You can close this page.', 200, clear);
+  const state = req.headers.get('cookie')?.match(/(?:^|;\s*)square_state=([\w-]+)/)?.[1];
+  const code = q.get('code');
+  // The state cookie ties the code to the browser that opened the link (CSRF).
+  if (!code || !state || q.get('state') !== state) return page('This approval link expired. Open the approve link again.', 400, clear);
+  const failed = () => page('Square didn’t accept the approval. Open the approve link again.', 502, clear);
+  try {
+    const res = await fetch(`${host}/oauth2/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: appId, client_secret: secret, code, grant_type: 'authorization_code' }),
+    });
+    const t = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const fields = [t.merchant_id, t.access_token, t.refresh_token, t.expires_at];
+    if (!res.ok || !fields.every((f) => typeof f === 'string' && f)) return failed();
+    // Approving again replaces the tokens.
+    await db.execute({
+      sql: `INSERT INTO square_connections VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5`,
+      args: [...(fields as string[]), Date.now()],
+    });
+  } catch {
+    return failed();
+  }
+  return page('Connected. Consign can now read this store’s sales, and never changes anything in Square. You can close this page.', 200, clear);
+}
+
+// What a store's register shows Consign, in one shape for Clover and Square, so sales sync and matching
+// read the same thing whichever register a store has. Money is in cents (a sale's is its line total before
+// discounts); `at` is milliseconds since 1970.
+export type Register = {
+  categories: { id: string; name: string }[];
+  items: { id: string; name: string; sku: string; barcode: string; cents: number; categoryIds: string[] }[];
+  sales: { orderId: string; at: number; itemId: string; name: string; qty: number; cents: number }[];
+};
+
+const cloverHosts = () =>
+  process.env.CLOVER_ENV === 'sandbox'
+    ? { www: 'https://sandbox.dev.clover.com', api: 'https://apisandbox.dev.clover.com' }
+    : { www: 'https://www.clover.com', api: 'https://api.clover.com' };
+type CloverToken = { access_token: string; refresh_token: string; access_token_expiration: number };
+const isCloverToken = (t: Record<string, unknown>): t is CloverToken =>
+  typeof t.access_token === 'string' && !!t.access_token && typeof t.refresh_token === 'string' && !!t.refresh_token && Number.isSafeInteger(t.access_token_expiration);
+const saveClover = (db: Client, merchantId: string, t: CloverToken) =>
+  db.execute({
+    sql: `INSERT INTO clover_connections VALUES (?1, ?2, ?3, ?4, ?5)
+          ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5`,
+    args: [merchantId, t.access_token, t.refresh_token, t.access_token_expiration, Date.now()],
+  });
+const cloverPost = async (path: string, body: Record<string, string>) => {
+  const res = await fetch(cloverHosts().api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const t = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return res.ok && isCloverToken(t) ? t : undefined;
+};
+
+// Clover OAuth (v2, expiring tokens): /clover/connect is the approve link (and the app's Alternate Launch Path),
+// /clover/callback its Site URL. No team code, because the store owner opens them. Read-only is set on the
+// Clover app itself (Merchant, Inventory and Orders: Read), not in this link.
+// shortcut: any Clover merchant can connect; check merchants against stores once sales sync reads them.
+async function clover(req: Request, path: string, db: Client): Promise<Response> {
+  const [appId, secret] = [process.env.CLOVER_APP_ID, process.env.CLOVER_APP_SECRET];
+  if (!appId || !secret) return page('Clover isn’t set up on this server yet.', 500);
+  if (path === '/clover/connect') {
+    const state = crypto.randomUUID();
+    const to = `${cloverHosts().www}/oauth/v2/authorize?${new URLSearchParams({ client_id: appId, response_type: 'code', state })}`;
+    return new Response(null, { status: 302, headers: { location: to, 'set-cookie': `clover_state=${state}; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax` } });
+  }
+  const q = new URL(req.url).searchParams;
+  const clear = { 'set-cookie': 'clover_state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' };
+  if (q.get('error')) return page('Clover access wasn’t approved, so nothing was connected. You can close this page.', 200, clear);
+  const state = req.headers.get('cookie')?.match(/(?:^|;\s*)clover_state=([\w-]+)/)?.[1];
+  const [code, merchantId] = [q.get('code'), q.get('merchant_id')];
+  // The state cookie ties the code to the browser that opened the link (CSRF).
+  if (!code || !isKey(merchantId) || !state || q.get('state') !== state) return page('This approval link expired. Open the approve link again.', 400, clear);
+  const failed = () => page('Clover didn’t accept the approval. Open the approve link again.', 502, clear);
+  try {
+    const t = await cloverPost('/oauth/v2/token', { client_id: appId, client_secret: secret, code });
+    if (!t) return failed();
+    // merchant_id is only a URL parameter: keep the token under it only if the token opens that merchant.
+    const m = await fetch(`${cloverHosts().api}/v3/merchants/${merchantId}`, { headers: { authorization: `Bearer ${t.access_token}` } });
+    if (!m.ok) return failed();
+    // Approving again replaces the tokens.
+    await saveClover(db, merchantId, t);
+  } catch {
+    return failed();
+  }
+  return page('Connected. Consign can now read this store’s items and sales, and never changes anything in Clover. You can close this page.', 200, clear);
+}
+
+// A merchant's access token, refreshed first when it expires within a minute; undefined when not connected.
+// shortcut: two reads refreshing at once both spend the single-use refresh token and one fails; serialize refreshes when sales sync runs on a schedule.
+async function cloverToken(db: Client, merchantId: string) {
+  const row = (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
+  if (!row) return undefined;
+  const expires = Number(row.expires_at);
+  if (expires === 0 || expires * 1000 > Date.now() + 60_000) return String(row.access_token);
+  const t = await cloverPost('/oauth/v2/refresh', { client_id: process.env.CLOVER_APP_ID ?? '', refresh_token: String(row.refresh_token) });
+  if (!t) throw new Error('Clover refused the refresh token');
+  await saveClover(db, merchantId, t);
+  return t.access_token;
+}
+
+// Clover's JSON, read field by field below.
+type Json = any;
+// Every page of a Clover list (1000 a page, its most).
+async function cloverAll(token: string, path: string): Promise<Json[]> {
+  const out = [];
+  for (let offset = 0; ; offset += 1000) {
+    const url = `${cloverHosts().api}${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`;
+    let res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+    // Clover caps requests per token (the sandbox answers 429 to even three at once): wait and retry.
+    for (let wait = 1000; res.status === 429 && wait <= 4000; wait *= 2) {
+      await new Promise((r) => setTimeout(r, wait));
+      res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+    }
+    if (!res.ok) throw new Error(`Clover answered ${res.status} for ${path}`);
+    const elements: Json[] = (await res.json()).elements ?? [];
+    out.push(...elements);
+    if (elements.length < 1000) return out;
+  }
+}
+
+// A Clover merchant's categories, items and the last `days` of sales.
+// shortcut: sales are paid orders' (`locked`) line items, less refunded ones; exchanges and discounts are left to sales sync.
+async function readClover(token: string, merchantId: string, days: number): Promise<Register> {
+  const m = `/v3/merchants/${merchantId}`;
+  const since = Date.now() - days * 86_400_000;
+  // One request at a time, for Clover's per-token limit.
+  const categories = await cloverAll(token, `${m}/categories`);
+  const items = await cloverAll(token, `${m}/items?expand=categories`);
+  const orders = await cloverAll(token, `${m}/orders?${new URLSearchParams({ filter: `createdTime>=${since}`, expand: 'lineItems' })}`);
+  return {
+    categories: categories.map((c) => ({ id: c.id, name: c.name ?? '' })),
+    items: items.map((i) => ({
+      id: i.id,
+      name: i.name ?? '',
+      sku: i.sku ?? '',
+      barcode: i.code ?? '',
+      cents: i.price ?? 0,
+      categoryIds: (i.categories?.elements ?? []).map((c: Json) => c.id),
+    })),
+    // A line item is one of its item, or `unitQty` thousandths of a unit for an item sold by weight or measure.
+    sales: orders
+      .filter((o) => o.state === 'locked')
+      .flatMap((o) =>
+        (o.lineItems?.elements ?? [])
+          .filter((l: Json) => !l.refunded)
+          .map((l: Json) => {
+            const qty = l.unitQty ? l.unitQty / 1000 : 1;
+            return { orderId: o.id, at: o.createdTime, itemId: l.item?.id ?? '', name: l.name ?? '', qty, cents: Math.round((l.price ?? 0) * qty) };
+          }),
+      ),
+  };
+}
+
+export type Server = {
+  auth: Auth;
+  // The old shared code, still accepted from builds already on phones, as Off By One; unset turns it off.
+  teamCode?: string;
+  // The one person who sees every store's Clover data (and, later, the admin screen).
+  adminEmail?: string;
+};
+
+// Who sent a request: a session token from email sign-in, or the old team code. Both arrive as
+// `Authorization: Bearer …`. A session acts for one organization the person belongs to.
+async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }: Server) {
+  const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
+  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false };
+  if (!given) return undefined;
+  const s = await auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${given}` }) });
+  if (!s) return undefined;
+  // Checked on every request, so removing someone from a business takes effect at once.
+  // shortcut: someone in several businesses acts for their chosen (active) one, else their first; add a switcher when vendors join a second.
+  const m = await db.execute({
+    sql: 'SELECT organizationId FROM member WHERE userId = ? ORDER BY organizationId = ? DESC, createdAt LIMIT 1',
+    args: [s.user.id, s.session.activeOrganizationId ?? ''],
+  });
+  if (!m.rows.length) return undefined;
+  return { org: String(m.rows[0].organizationId), admin: !!adminEmail && s.user.email === adminEmail.toLowerCase() };
+}
+
+export async function handle(req: Request, db: Client, server: Server): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   // Expo Hosting mounts the API at /api; the local server at the root.
-  const path = new URL(req.url).pathname.replace(/^\/api(?=\/)/, '');
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^\/api(?=\/)/, '');
   if (path === '/health') return new Response('ok');
-  const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
-  if (!timingSafeEqual(sha(given), sha(teamCode))) return send({ error: 'Wrong team code.' }, 401);
+  if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db);
+  if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db);
+  // Sign-in, sign-out and account deletion: Better Auth's own endpoints, at the path it's configured for.
+  // Without cookies either way: the bearer token is the only session, so no page can ride on one (CSRF).
+  // One way in: a password. An emailed code only sets one (/auth/email-otp/reset-password).
+  if (path === '/auth/sign-in/email-otp') return send({ error: 'Sign in with your password.' }, 404);
+  if (path.startsWith('/auth/')) {
+    const headers = new Headers(req.headers);
+    headers.delete('cookie');
+    const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer();
+    // Deleting an account always takes its password, even on a session from the last hour.
+    if (path === '/auth/delete-user') {
+      const given = (() => { try { return JSON.parse(new TextDecoder().decode(body)).password; } catch { return undefined; } })();
+      if (typeof given !== 'string' || !given) return send({ error: 'Enter your password to delete your account.', code: 'INVALID_PASSWORD' }, 400);
+    }
+    const res = await server.auth.handler(new Request(new URL(path + url.search, url.origin), { method: req.method, headers, body }));
+    const out = new Response(res.body, res);
+    out.headers.delete('set-cookie');
+    for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
+    return out;
+  }
+  const who = await signedIn(req, db, server);
+  // The same words as before, which builds already on phones look for.
+  if (!who) return send({ error: 'Wrong team code.' }, 401);
+  const { org } = who;
 
   const [, list, id, sub] = path.split('/');
   const isList = list === 'products' || list === 'stores';
@@ -115,30 +350,47 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
   const old = new URL(req.url).searchParams.get('ids') !== 'text';
 
   switch (route) {
+    // What a connected Clover store's register shows: GET /clover/<merchant ID>?days=7 (1 to 90, Clover's limit).
+    // Only the admin: it is a whole store's catalog and sales. A store's own owners, and vendors' matched items, come with #21 and #49.
+    case 'GET clover/:id': {
+      if (!who.admin) return send({ error: 'Only the admin can read a store’s Clover data.' }, 403);
+      const days = Number(new URL(req.url).searchParams.get('days') ?? 7);
+      if (!isKey(id) || !Number.isInteger(days) || days < 1 || days > 90) return send({ error: INVALID }, 400);
+      try {
+        const token = await cloverToken(db, id);
+        return token ? send(await readClover(token, id, days)) : send({ error: 'That Clover store isn’t connected.' }, 404);
+      } catch {
+        return send({ error: 'Clover didn’t answer. If it keeps failing, the store needs to open the approve link again.' }, 502);
+      }
+    }
     case 'GET :list':
-      return send(await names(db, list as List, old));
+      return send(await names(db, list as List, old, org));
     // An add from a build already on a phone, which has no ID of its own: the next number.
     // Numbered above every number used, deleted ones too (`retired`): a tap still waiting for a deleted
     // store or product would otherwise land on the new one that took its number.
     case 'POST :list': {
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       if (!name || name.length > 100) return send({ error: 'Enter a name of up to 100 characters.' }, 400);
+      const own = list === 'products' ? ' AND org_id = ?3' : '';
       const res = await db.execute({
-        sql: `INSERT INTO ${list} (id, name) SELECT 1 + max(
+        // Numbers stay unique across organizations; a product's name only within its own.
+        sql: `INSERT INTO ${list} (id, name${own ? ', org_id' : ''}) SELECT 1 + max(
                 (SELECT coalesce(max(CAST(id AS INTEGER)), 0) FROM ${list} WHERE id NOT GLOB '*[^0-9]*'),
-                (SELECT coalesce(max(n), 0) FROM retired WHERE list = ?2)), ?1
-              WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE lower(name) = lower(?1))`,
-        args: [name, list],
+                (SELECT coalesce(max(n), 0) FROM retired WHERE list = ?2)), ?1${own ? ', ?3' : ''}
+              WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE lower(name) = lower(?1)${own})`,
+        args: own ? [name, list, org] : [name, list],
       });
       if (res.rowsAffected === 0) {
-        const same = await db.execute({ sql: `SELECT name FROM ${list} WHERE lower(name) = lower(?) LIMIT 1`, args: [name] });
+        const same = await db.execute({ sql: `SELECT name FROM ${list} WHERE lower(name) = lower(?1)${own} LIMIT 1`, args: own ? [name, list, org] : [name] });
         return send({ error: taken(String(same.rows[0]?.name ?? name)) }, 409);
       }
       return send({ ok: true }, 201);
     }
     // Deleting a product or store deletes its stock counts too.
+    // A product only in the signed-in organization. shortcut: anyone can still delete a shared store; #21 makes that admin-only.
     case 'DELETE :list/:id': {
       if (!isKey(id)) return send({ error: INVALID }, 400);
+      if (list === 'products' && !(await db.execute({ sql: 'SELECT 1 FROM products WHERE id = ? AND org_id = ?', args: [id, org] })).rows.length) return send({ ok: true });
       await db.batch(
         [
           { sql: `DELETE FROM ${list} WHERE id = ?`, args: [id] },
@@ -154,8 +406,8 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
     case 'GET :list/:id/stock': {
       if (list !== 'stores' || !isKey(id)) break;
       const rs = await db.execute({
-        sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? ORDER BY p.name',
-        args: [id],
+        sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? WHERE p.org_id = ? ORDER BY p.name',
+        args: [id, org],
       });
       return send(forOld(rs.rows.map((r) => ({ id: r.id, name: String(r.name), count: Number(r.count) })), old));
     }
@@ -165,8 +417,8 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
       const [storeId, productId] = [keyOf(body.storeId), keyOf(body.productId)];
       if (!storeId || !productId || !Number.isInteger(count) || count < 0 || count > MAX_COUNT) return send({ error: INVALID }, 400);
       const res = await db.execute({
-        sql: `INSERT INTO stock SELECT ?1, ?2, ?3 WHERE ${BOTH_EXIST} ON CONFLICT DO UPDATE SET count = ?3`,
-        args: [storeId, productId, count],
+        sql: `INSERT INTO stock SELECT ?1, ?2, ?3 WHERE ${bothExist(4)} ON CONFLICT DO UPDATE SET count = ?3`,
+        args: [storeId, productId, count, org],
       });
       return res.rowsAffected === 0 ? removed() : send({ ok: true });
     }
@@ -175,7 +427,7 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
     case 'POST adjust': {
       const { storeId, productId, delta, changeId } = body;
       if (keyOf(storeId) === undefined || keyOf(productId) === undefined) return send({ error: INVALID }, 400);
-      const a = await applyChange(db, { id: changeId ?? crypto.randomUUID(), kind: 'adjust', storeId, productId, delta });
+      const a = await applyChange(db, { id: changeId ?? crypto.randomUUID(), kind: 'adjust', storeId, productId, delta }, org);
       return a.r === 'applied' ? send({ ok: true }) : a.r === 'refused' && a.error === REMOVED ? removed() : send({ error: INVALID }, 400);
     }
     // A batch of outbox changes, applied in order. It stops at a change the device must keep and
@@ -186,7 +438,7 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
       if (!Array.isArray(changes) || changes.length < 1 || changes.length > 100) return send({ error: INVALID }, 400);
       const results = [];
       for (const c of changes) {
-        const a: Applied = c !== null && typeof c === 'object' ? await applyChange(db, c) : { r: 'refused', error: INVALID };
+        const a: Applied = c !== null && typeof c === 'object' ? await applyChange(db, c, org) : { r: 'refused', error: INVALID };
         const id = c?.id;
         if (a.r === 'unknown') {
           results.push({ id, ok: false, retry: true, error: 'This server can’t take that change yet.' });

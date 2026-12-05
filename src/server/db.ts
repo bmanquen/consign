@@ -1,5 +1,8 @@
 // The web (HTTP) client is the one that runs in Expo Hosting's Workers runtime.
-import { createClient } from "@libsql/client/web";
+import { createClient, type InArgs } from "@libsql/client/web";
+import { getMigrations } from 'better-auth/db/migration';
+import type { Auth } from './auth';
+import { SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type DatabaseConnection, type Dialect, type Driver } from 'kysely';
 
 let client: ReturnType<typeof createClient> | undefined;
 // Created on first request: Expo Hosting loads this module at deploy time, before env vars exist.
@@ -22,6 +25,13 @@ const TABLES: Record<string, string> = {
   stock_changes: 'id TEXT PRIMARY KEY, store_id TEXT NOT NULL, product_id TEXT NOT NULL, delta INTEGER NOT NULL, at INTEGER NOT NULL',
   // The highest number each list has deleted, so an old build's add (numbered) never reuses it.
   retired: 'list TEXT PRIMARY KEY, n INTEGER NOT NULL',
+  // One row per approved Square account.
+  // shortcut: tokens are unencrypted; encrypt them before more stores connect.
+  square_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at TEXT NOT NULL, connected_at INTEGER NOT NULL',
+  // One row per approved Clover merchant. `expires_at` is the access token's, in Unix seconds; 0 for a token the
+  // merchant made in their own dashboard (no refresh token), which doesn't expire.
+  // shortcut: tokens are unencrypted; encrypt them before more stores connect.
+  clover_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at INTEGER NOT NULL, connected_at INTEGER NOT NULL',
 };
 export const SCHEMA = Object.entries(TABLES).map(([t, cols]) => `CREATE TABLE IF NOT EXISTS ${t} (${cols})`);
 
@@ -44,10 +54,86 @@ export async function migrate(db: { batch: Client['batch']; execute: Client['exe
 }
 type Client = ReturnType<typeof createClient>;
 
+// The vendor that owned everything before sign-in, and the organization the old team code signs in as.
+export const OFF_BY_ONE = 'offbyone';
+
+// After `migrate`: Better Auth's tables (users, sessions, organizations, members, codes), products owned
+// by an organization, and Off By One owning every product from before, with `adminEmail` as its owner.
+// Nothing moves or is deleted, so phones signed in with the team code see exactly what they saw.
+export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, auth: Auth, adminEmail?: string) {
+  // shortcut: two instances starting at once on the first deploy can both create a table, failing one request; ready() retries on the next.
+  await (await getMigrations(auth.options)).runMigrations();
+  const has = await db.execute("SELECT 1 FROM pragma_table_info('products') WHERE name = 'org_id'");
+  // The admin is added once, with Off By One, so an admin who deletes their account stays deleted.
+  if ((await db.execute({ sql: 'SELECT 1 FROM organization WHERE id = ?', args: [OFF_BY_ONE] })).rows.length) adminEmail = undefined;
+  const now = new Date().toISOString();
+  await db.batch(
+    [
+      ...(has.rows.length ? [] : ['ALTER TABLE products ADD COLUMN org_id TEXT']),
+      { sql: "INSERT INTO organization (id, name, slug, createdAt) VALUES (?1, 'Off By One', 'off-by-one', ?2) ON CONFLICT DO NOTHING", args: [OFF_BY_ONE, now] },
+      { sql: 'UPDATE products SET org_id = ? WHERE org_id IS NULL', args: [OFF_BY_ONE] },
+      ...(adminEmail
+        ? [
+            { sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?2, ?2, 1, ?3, ?3) ON CONFLICT DO NOTHING', args: [crypto.randomUUID(), adminEmail.toLowerCase(), now] },
+            {
+              sql: `INSERT INTO member (id, organizationId, userId, role, createdAt) SELECT ?1, ?2, u.id, 'owner', ?4 FROM user u
+                    WHERE u.email = ?3 AND NOT EXISTS (SELECT 1 FROM member m WHERE m.userId = u.id AND m.organizationId = ?2)`,
+              args: [crypto.randomUUID(), OFF_BY_ONE, adminEmail.toLowerCase(), now],
+            },
+          ]
+        : []),
+    ],
+    'write',
+  );
+}
+
+// Better Auth's queries (Kysely's SQLite dialect) on the same Turso client as everything else.
+// Not @libsql/kysely-libsql: it imports its own @libsql/client, whose default build needs Node's native bindings.
+// A transaction is a libsql transaction (one HTTP stream), so a one-time code is claimed once.
+export const dialect = (client: Pick<Client, 'execute' | 'transaction'>): Dialect => ({
+  createAdapter: () => new SqliteAdapter(),
+  createIntrospector: (db) => new SqliteIntrospector(db),
+  createQueryCompiler: () => new SqliteQueryCompiler(),
+  createDriver: (): Driver => {
+    type Tx = Awaited<ReturnType<Client['transaction']>>;
+    type Conn = DatabaseConnection & { tx?: Tx };
+    return {
+      init: async () => {},
+      destroy: async () => {},
+      releaseConnection: async () => {},
+      acquireConnection: async () => {
+        const conn: Conn = {
+          async executeQuery(q) {
+            const r = await (conn.tx ?? client).execute({ sql: q.sql, args: q.parameters as InArgs });
+            return { rows: r.rows as never[], numAffectedRows: BigInt(r.rowsAffected), insertId: r.lastInsertRowid };
+          },
+          streamQuery: () => {
+            throw new Error('Streaming queries are not supported');
+          },
+        };
+        return conn;
+      },
+      beginTransaction: async (conn) => {
+        (conn as Conn).tx = await client.transaction('write');
+      },
+      commitTransaction: async (conn) => {
+        await (conn as Conn).tx?.commit();
+        (conn as Conn).tx = undefined;
+      },
+      rollbackTransaction: async (conn) => {
+        await (conn as Conn).tx?.rollback();
+        (conn as Conn).tx = undefined;
+      },
+    };
+  },
+});
+
 let schema: Promise<unknown> | undefined;
 // Create tables once per server instance; a failed attempt is retried on the next request.
-export const ready = () =>
-  (schema ??= migrate(db()).catch((e) => {
+export const ready = (auth: Auth, adminEmail?: string) =>
+  (schema ??= migrate(db())
+    .then(() => migrateAccounts(db(), auth, adminEmail))
+    .catch((e) => {
       schema = undefined;
       throw e;
     }));

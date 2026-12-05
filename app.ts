@@ -17,9 +17,9 @@ const isRow = (v: unknown): v is Row =>
 const isLine = (v: unknown): v is Line =>
   v !== null && typeof v === 'object' && typeof (v as Line).id === 'string' && typeof (v as Line).name === 'string' && Number.isInteger((v as Line).count);
 
-// The team code travels as a bearer token on every request.
+// The session token (or, on a phone signed in before email sign-in, the old team code) travels as a bearer token.
 const request = (code: string, path: string, init: RequestInit = {}, timeout = 10000) =>
-  fetch(`${API}${path}`, { ...init, exactTimeout: timeout, headers: { authorization: `Bearer ${code}`, 'content-type': 'application/json' } });
+  fetch(`${API}${path}`, { ...init, exactTimeout: timeout, headers: { ...(code && { authorization: `Bearer ${code}` }), 'content-type': 'application/json' } });
 
 // A read: undefined when the code was refused, so the screen can ask for it again.
 async function read(code: string, path: string, timeout?: number): Promise<unknown[] | undefined> {
@@ -240,11 +240,51 @@ async function save(storage: Storage, code: string, change: Queued, online: () =
 }
 const post = (code: string, path: string, body: unknown) => write(code, path, { method: 'POST', body: JSON.stringify(body) });
 
+// Better Auth's answers say what went wrong with a `code`; these are the ones a person can act on.
+const AUTH_ERRORS: Record<string, string> = {
+  INVALID_EMAIL_OR_PASSWORD: 'Wrong email or password.',
+  INVALID_OTP: 'That code didn’t work. Check it, or ask for a new one.',
+  OTP_EXPIRED: 'That code expired. Ask for a new one.',
+  TOO_MANY_ATTEMPTS: 'Too many tries. Ask for a new code.',
+  PASSWORD_TOO_SHORT: 'Use at least 10 characters.',
+  PASSWORD_TOO_LONG: 'Use at most 128 characters.',
+  INVALID_PASSWORD: 'Wrong password. Your account wasn’t deleted.',
+};
+async function authPost(path: string, body: unknown, code = ''): Promise<{ ok: boolean; error: string; token?: unknown }> {
+  try {
+    const res = await request(code, path, { method: 'POST', body: JSON.stringify(body) });
+    const got = (await res.json().catch(() => ({}))) as { token?: unknown; code?: unknown };
+    if (res.ok) return { ok: true, error: '', token: got.token };
+    const error = res.status === 429 ? 'Too many tries. Wait a minute and try again.' : AUTH_ERRORS[String(got.code)] ?? 'The server had a problem. Try again.';
+    return { ok: false, error };
+  } catch (e) {
+    if (errCode(e) === 'bake') throw e;
+    return { ok: false, error: 'Can’t reach the server. Check your connection and try again.' };
+  }
+}
+// Signs in with a password. Changes this device queued under the old team code (or an ended session)
+// move to the new session before it is used, so no waiting tap is lost.
+async function session(storage: Storage, email: string, password: string, old: string) {
+  const reply = await authPost('/auth/sign-in/email', { email, password });
+  if (!reply.ok || typeof reply.token !== 'string') return { ok: false, error: reply.error || 'The server had a problem. Try again.', token: '' };
+  const token = reply.token;
+  if (old !== '') await outbox(storage, (db) => db.execute('UPDATE pending SET code = ? WHERE code = ?', [token, old]));
+  return { ok: true, error: '', token };
+}
+
 const sources: Sources = {
   whichHost: async () => ({ web: exactHost() === 'web' }),
-  checkCode: async ([code]) => {
-    const reply = await write(code, '/stores', { method: 'GET' });
-    return reply.ok || reply.error !== 'Wrong team code.' ? reply : { ok: false, error: 'Wrong team code.' };
+  // A code to set a first password or reset a forgotten one. Better Auth emails one only to an address a
+  // business added, but answers the same either way, so nobody can learn who has an account.
+  sendCode: async ([email]) => {
+    const { ok, error } = await authPost('/auth/email-otp/send-verification-otp', { email, type: 'forget-password' });
+    return { ok, error };
+  },
+  signIn: ([email, password, old], _kept, storage) => session(storage, email, password, old),
+  // Sets the password with the emailed code, then signs in with it.
+  setPassword: async ([email, otp, password, old], _kept, storage) => {
+    const reply = await authPost('/auth/email-otp/reset-password', { email, otp, password });
+    return reply.ok ? session(storage, email, password, old) : { ...reply, token: '' };
   },
   loadStores: ([code], _kept, storage) => names(code, 'stores', storage),
   loadProducts: ([code], _kept, storage) => names(code, 'products', storage),
@@ -289,10 +329,18 @@ const sources: Sources = {
     await serial(() => flush(storage, code)).catch(() => '');
     return write(code, `/${list}/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
-  // Sign-out: this device keeps nothing of the team's, neither its lists nor its waiting changes.
-  clearDevice: async (_args, _kept, storage) => {
+  // Sign-out: the session ends on the server (best effort: offline, it still ends here), and this device
+  // keeps nothing of the business's, neither its lists nor its waiting changes.
+  clearDevice: async ([code], _kept, storage) => {
+    await post(code, '/auth/sign-out', {});
     await outbox(storage, (db) => db.transaction([{ sql: 'DELETE FROM pending' }, { sql: 'DELETE FROM seen' }]));
     return { ok: true, error: '' };
+  },
+  // Waiting changes go out first: they're the business's, and signing out after the delete clears them.
+  deleteAccount: async ([code, password], _kept, storage) => {
+    await serial(() => flush(storage, code)).catch(() => '');
+    const { ok, error } = await authPost('/auth/delete-user', { password }, code);
+    return { ok, error };
   },
 };
 export const answer: Answer = (source, args, store, storage, native) => sources[source](args, store, storage, native);
