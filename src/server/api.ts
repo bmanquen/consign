@@ -3,6 +3,8 @@
 // server.ts serves it on 127.0.0.1:8787 for local dev and Exact's tests.
 import type { Client } from '@libsql/client/web';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import type { Auth } from './auth';
+import { OFF_BY_ONE } from './db';
 
 const MAX_COUNT = 1_000_000;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
@@ -15,7 +17,8 @@ const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
 const REMOVED = 'That product or store was removed. The list is up to date now.';
 const removed = () => send({ error: REMOVED }, 409);
-const BOTH_EXIST = 'EXISTS (SELECT 1 FROM stores WHERE id = ?1) AND EXISTS (SELECT 1 FROM products WHERE id = ?2)';
+// The store, and the product in the signed-in organization (its ID at ?<org>).
+const bothExist = (org: number) => `EXISTS (SELECT 1 FROM stores WHERE id = ?1) AND EXISTS (SELECT 1 FROM products WHERE id = ?2 AND org_id = ?${org})`;
 
 // Builds already on phones read row IDs as numbers and refuse a list with any other, so a list they
 // ask for (no `?ids=text`) leaves out the stores and products added by UUID, until they update.
@@ -24,18 +27,19 @@ const forOld = <T extends { id: unknown }>(rows: T[], old: boolean) =>
 
 // Each name with how many products are out (0) and low (1–3) there; products answer 0 for both.
 // Old builds' totals count only the products they see.
-const names = async (db: Client, list: List, old: boolean) =>
+const names = async (db: Client, list: List, old: boolean, org: string) =>
   forOld(
     (
-      await db.execute(
-        list === 'stores'
+      await db.execute({
+        sql: list === 'stores'
           ? `SELECT s.id, s.name,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) = 0), 0) AS out,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) BETWEEN 1 AND ${LOW}), 0) AS low
-             FROM stores s LEFT JOIN products p ON ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
+             FROM stores s LEFT JOIN products p ON p.org_id = ? AND ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
              GROUP BY s.id ORDER BY s.name`
-          : 'SELECT id, name, 0 AS out, 0 AS low FROM products ORDER BY name',
-      )
+          : 'SELECT id, name, 0 AS out, 0 AS low FROM products WHERE org_id = ? ORDER BY name',
+        args: [org],
+      })
     ).rows.map((r) => ({ id: r.id, name: String(r.name), out: Number(r.out), low: Number(r.low) })),
     old,
   );
@@ -55,7 +59,9 @@ type Applied = { r: 'applied' } | { r: 'refused'; error: string } | { r: 'unknow
 // - adjust: adds its delta (a typed count is sent as one too: the typed number less the one shown).
 // - add: a new store or product, whose ID is the change's (a UUID the device made); a name already on
 //   the list, in any case, is refused.
-async function applyChange(db: Client, c: Record<string, unknown>): Promise<Applied> {
+// A product belongs to the signed-in organization (`org`): another organization's products are never
+// found, so changing one is refused as removed. Stores are shared for now (issue #21).
+async function applyChange(db: Client, c: Record<string, unknown>, org: string): Promise<Applied> {
   if (!isKey(c.id)) return { r: 'refused', error: INVALID };
   const { id } = c;
   if (c.kind === 'add') {
@@ -65,13 +71,15 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
     // One statement, so two people adding the same name at once can't both get in.
     // shortcut: SQLite's lower() folds A–Z only, so "Café" and "CAFÉ" both get in; fine for store and product names.
     // shortcut: a resend after the item was deleted adds it again; keep added IDs if that ever happens.
+    // A product's name is taken only within its organization: two farms can both sell "Eggs".
+    const [cols, own, args] = list === 'products' ? [', org_id', ' AND org_id = ?3', [id, name, org]] : ['', '', [id, name]];
     const res = await db.execute({
-      sql: `INSERT INTO ${list} (id, name) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR lower(name) = lower(?2))`,
-      args: [id, name],
+      sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`,
+      args,
     });
     if (res.rowsAffected > 0) return { r: 'applied' };
     // Named as it's stored ("Downtown"), not as typed ("downtown"), so people see which row matches.
-    const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR lower(name) = lower(?2) ORDER BY id = ?1 DESC LIMIT 1`, args: [id, name] });
+    const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}) ORDER BY id = ?1 DESC LIMIT 1`, args });
     const row = same.rows[0];
     // A resend of this add, not another row that happens to have its ID.
     if (row && String(row.id) === id) return String(row.name).toLowerCase() === name.toLowerCase() ? { r: 'applied' } : { r: 'refused', error: INVALID };
@@ -81,14 +89,14 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
   if (!storeId || !productId || !Number.isInteger(delta) || Math.abs(delta as number) > MAX_COUNT) return { r: 'refused', error: INVALID };
   // The count and its history row change together, and only if this ID was never applied.
-  const once = `${BOTH_EXIST} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
+  const once = `${bothExist(6)} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
   const [res] = await db.batch(
     [
       {
         sql: `INSERT INTO stock SELECT ?1, ?2, max(0, ?3) WHERE ${once} ON CONFLICT DO UPDATE SET count = min(?4, max(0, count + ?3))`,
-        args: [storeId, productId, delta as number, MAX_COUNT, id],
+        args: [storeId, productId, delta as number, MAX_COUNT, id, org],
       },
-      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta as number, Date.now(), id] },
+      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta as number, Date.now(), id, org] },
     ],
     'write',
   );
@@ -275,16 +283,63 @@ async function readClover(token: string, merchantId: string, days: number): Prom
   };
 }
 
-// `teamCode` is the one code every device signs in with, sent as `Authorization: Bearer <code>`.
-export async function handle(req: Request, db: Client, teamCode: string): Promise<Response> {
+export type Server = {
+  auth: Auth;
+  // The old shared code, still accepted from builds already on phones, as Off By One; unset turns it off.
+  teamCode?: string;
+  // The one person who sees every store's Clover data (and, later, the admin screen).
+  adminEmail?: string;
+};
+
+// Who sent a request: a session token from email sign-in, or the old team code. Both arrive as
+// `Authorization: Bearer …`. A session acts for one organization the person belongs to.
+async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }: Server) {
+  const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
+  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false };
+  if (!given) return undefined;
+  const s = await auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${given}` }) });
+  if (!s) return undefined;
+  // Checked on every request, so removing someone from a business takes effect at once.
+  // shortcut: someone in several businesses acts for their chosen (active) one, else their first; add a switcher when vendors join a second.
+  const m = await db.execute({
+    sql: 'SELECT organizationId FROM member WHERE userId = ? ORDER BY organizationId = ? DESC, createdAt LIMIT 1',
+    args: [s.user.id, s.session.activeOrganizationId ?? ''],
+  });
+  if (!m.rows.length) return undefined;
+  return { org: String(m.rows[0].organizationId), admin: !!adminEmail && s.user.email === adminEmail.toLowerCase() };
+}
+
+export async function handle(req: Request, db: Client, server: Server): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   // Expo Hosting mounts the API at /api; the local server at the root.
-  const path = new URL(req.url).pathname.replace(/^\/api(?=\/)/, '');
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^\/api(?=\/)/, '');
   if (path === '/health') return new Response('ok');
   if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db);
   if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db);
-  const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
-  if (!timingSafeEqual(sha(given), sha(teamCode))) return send({ error: 'Wrong team code.' }, 401);
+  // Sign-in, sign-out and account deletion: Better Auth's own endpoints, at the path it's configured for.
+  // Without cookies either way: the bearer token is the only session, so no page can ride on one (CSRF).
+  // One way in: a password. An emailed code only sets one (/auth/email-otp/reset-password).
+  if (path === '/auth/sign-in/email-otp') return send({ error: 'Sign in with your password.' }, 404);
+  if (path.startsWith('/auth/')) {
+    const headers = new Headers(req.headers);
+    headers.delete('cookie');
+    const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer();
+    // Deleting an account always takes its password, even on a session from the last hour.
+    if (path === '/auth/delete-user') {
+      const given = (() => { try { return JSON.parse(new TextDecoder().decode(body)).password; } catch { return undefined; } })();
+      if (typeof given !== 'string' || !given) return send({ error: 'Enter your password to delete your account.', code: 'INVALID_PASSWORD' }, 400);
+    }
+    const res = await server.auth.handler(new Request(new URL(path + url.search, url.origin), { method: req.method, headers, body }));
+    const out = new Response(res.body, res);
+    out.headers.delete('set-cookie');
+    for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
+    return out;
+  }
+  const who = await signedIn(req, db, server);
+  // The same words as before, which builds already on phones look for.
+  if (!who) return send({ error: 'Wrong team code.' }, 401);
+  const { org } = who;
 
   const [, list, id, sub] = path.split('/');
   const isList = list === 'products' || list === 'stores';
@@ -296,7 +351,9 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
 
   switch (route) {
     // What a connected Clover store's register shows: GET /clover/<merchant ID>?days=7 (1 to 90, Clover's limit).
+    // Only the admin: it is a whole store's catalog and sales. A store's own owners, and vendors' matched items, come with #21 and #49.
     case 'GET clover/:id': {
+      if (!who.admin) return send({ error: 'Only the admin can read a store’s Clover data.' }, 403);
       const days = Number(new URL(req.url).searchParams.get('days') ?? 7);
       if (!isKey(id) || !Number.isInteger(days) || days < 1 || days > 90) return send({ error: INVALID }, 400);
       try {
@@ -307,29 +364,33 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
       }
     }
     case 'GET :list':
-      return send(await names(db, list as List, old));
+      return send(await names(db, list as List, old, org));
     // An add from a build already on a phone, which has no ID of its own: the next number.
     // Numbered above every number used, deleted ones too (`retired`): a tap still waiting for a deleted
     // store or product would otherwise land on the new one that took its number.
     case 'POST :list': {
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       if (!name || name.length > 100) return send({ error: 'Enter a name of up to 100 characters.' }, 400);
+      const own = list === 'products' ? ' AND org_id = ?3' : '';
       const res = await db.execute({
-        sql: `INSERT INTO ${list} (id, name) SELECT 1 + max(
+        // Numbers stay unique across organizations; a product's name only within its own.
+        sql: `INSERT INTO ${list} (id, name${own ? ', org_id' : ''}) SELECT 1 + max(
                 (SELECT coalesce(max(CAST(id AS INTEGER)), 0) FROM ${list} WHERE id NOT GLOB '*[^0-9]*'),
-                (SELECT coalesce(max(n), 0) FROM retired WHERE list = ?2)), ?1
-              WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE lower(name) = lower(?1))`,
-        args: [name, list],
+                (SELECT coalesce(max(n), 0) FROM retired WHERE list = ?2)), ?1${own ? ', ?3' : ''}
+              WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE lower(name) = lower(?1)${own})`,
+        args: own ? [name, list, org] : [name, list],
       });
       if (res.rowsAffected === 0) {
-        const same = await db.execute({ sql: `SELECT name FROM ${list} WHERE lower(name) = lower(?) LIMIT 1`, args: [name] });
+        const same = await db.execute({ sql: `SELECT name FROM ${list} WHERE lower(name) = lower(?1)${own} LIMIT 1`, args: own ? [name, list, org] : [name] });
         return send({ error: taken(String(same.rows[0]?.name ?? name)) }, 409);
       }
       return send({ ok: true }, 201);
     }
     // Deleting a product or store deletes its stock counts too.
+    // A product only in the signed-in organization. shortcut: anyone can still delete a shared store; #21 makes that admin-only.
     case 'DELETE :list/:id': {
       if (!isKey(id)) return send({ error: INVALID }, 400);
+      if (list === 'products' && !(await db.execute({ sql: 'SELECT 1 FROM products WHERE id = ? AND org_id = ?', args: [id, org] })).rows.length) return send({ ok: true });
       await db.batch(
         [
           { sql: `DELETE FROM ${list} WHERE id = ?`, args: [id] },
@@ -345,8 +406,8 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
     case 'GET :list/:id/stock': {
       if (list !== 'stores' || !isKey(id)) break;
       const rs = await db.execute({
-        sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? ORDER BY p.name',
-        args: [id],
+        sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? WHERE p.org_id = ? ORDER BY p.name',
+        args: [id, org],
       });
       return send(forOld(rs.rows.map((r) => ({ id: r.id, name: String(r.name), count: Number(r.count) })), old));
     }
@@ -356,8 +417,8 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
       const [storeId, productId] = [keyOf(body.storeId), keyOf(body.productId)];
       if (!storeId || !productId || !Number.isInteger(count) || count < 0 || count > MAX_COUNT) return send({ error: INVALID }, 400);
       const res = await db.execute({
-        sql: `INSERT INTO stock SELECT ?1, ?2, ?3 WHERE ${BOTH_EXIST} ON CONFLICT DO UPDATE SET count = ?3`,
-        args: [storeId, productId, count],
+        sql: `INSERT INTO stock SELECT ?1, ?2, ?3 WHERE ${bothExist(4)} ON CONFLICT DO UPDATE SET count = ?3`,
+        args: [storeId, productId, count, org],
       });
       return res.rowsAffected === 0 ? removed() : send({ ok: true });
     }
@@ -366,7 +427,7 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
     case 'POST adjust': {
       const { storeId, productId, delta, changeId } = body;
       if (keyOf(storeId) === undefined || keyOf(productId) === undefined) return send({ error: INVALID }, 400);
-      const a = await applyChange(db, { id: changeId ?? crypto.randomUUID(), kind: 'adjust', storeId, productId, delta });
+      const a = await applyChange(db, { id: changeId ?? crypto.randomUUID(), kind: 'adjust', storeId, productId, delta }, org);
       return a.r === 'applied' ? send({ ok: true }) : a.r === 'refused' && a.error === REMOVED ? removed() : send({ error: INVALID }, 400);
     }
     // A batch of outbox changes, applied in order. It stops at a change the device must keep and
@@ -377,7 +438,7 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
       if (!Array.isArray(changes) || changes.length < 1 || changes.length > 100) return send({ error: INVALID }, 400);
       const results = [];
       for (const c of changes) {
-        const a: Applied = c !== null && typeof c === 'object' ? await applyChange(db, c) : { r: 'refused', error: INVALID };
+        const a: Applied = c !== null && typeof c === 'object' ? await applyChange(db, c, org) : { r: 'refused', error: INVALID };
         const id = c?.id;
         if (a.r === 'unknown') {
           results.push({ id, ok: false, retry: true, error: 'This server can’t take that change yet.' });
