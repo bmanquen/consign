@@ -387,6 +387,11 @@ test('only people a business added can set a password and sign in; a code works 
   expect(mail['stranger@example.com']).toBeUndefined();
   // Added by migration with no password yet: the emailed code sets the first one.
   expect(await signIn('admin@example.com')).toBe('');
+  // A page's Origin needn't match the address the server sees: on Expo Hosting they differ.
+  // Better Auth skips its origin check under NODE_ENV=test, so turn it back on as in production.
+  (await server.auth.$context).skipOriginCheck = false;
+  const fromPage = await handle(new Request('http://x/api/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://page.example', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }, body: JSON.stringify({ email: 'admin@example.com', password: PASSWORD }) }), db, server);
+  expect(((await fromPage.json()) as { code?: string }).code).toBe('INVALID_EMAIL_OR_PASSWORD');
   await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'forget-password' }, '');
   const sent = mail['admin@example.com'];
   expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent === '000000' ? '111111' : '000000', password: PASSWORD }, '')).status).not.toBe(200);
