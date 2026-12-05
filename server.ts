@@ -25,8 +25,6 @@ const auth = makeAuth(db, {
     ? resend(process.env.RESEND_API_KEY, process.env.EMAIL_FROM ?? '')
     : async (email, code) => console.log(`server.ts: sign-in code for ${email}: ${code}`),
   fixedCode: test ? () => '123456' : undefined,
-  // `bun exact.mjs web` and Exact's web tests serve the app on loopback ports; this server only listens there.
-  origins: (req) => [req?.headers.get('origin') ?? ''].filter((o) => /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(o)),
 });
 if (!test && !process.env.BETTER_AUTH_SECRET) throw new Error('Set BETTER_AUTH_SECRET before starting server.ts');
 const server = { auth, teamCode: test ? 'test-code' : process.env.TEAM_CODE, adminEmail: test ? 'admin@example.com' : process.env.ADMIN_EMAIL };

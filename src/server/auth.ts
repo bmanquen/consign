@@ -15,17 +15,17 @@ export type AuthOptions = {
   send: (email: string, code: string) => Promise<void>;
   // A fixed code for every address, in tests.
   fixedCode?: (email: string) => string | undefined;
-  // Web pages, besides the API's own origin, that may sign in: the local web app in dev and tests.
-  origins?: (req?: Request) => string[];
 };
 
-export const makeAuth = (db: Client, { secret, send, fixedCode, origins }: AuthOptions) =>
+export const makeAuth = (db: Client, { secret, send, fixedCode }: AuthOptions) =>
   betterAuth({
     secret,
-    // No baseURL: the origin is the request's, so the web app on the same origin passes the CSRF check.
     // api.ts hands the handler requests without /api, so it answers the same behind /api and at the root.
     basePath: '/auth',
-    trustedOrigins: origins,
+    // No origin (CSRF) check: api.ts strips cookies both ways, so the bearer token is the only session and
+    // no other page can ride on one. Expo Hosting's request address isn't the page's, so the check refused
+    // every sign-in from the web app.
+    advanced: { disableCSRFCheck: true, ipAddress: { ipAddressHeaders: ['cf-connecting-ip', 'x-forwarded-for'] } },
     database: { dialect: dialect(db), type: 'sqlite' },
     // Lasts 60 days and renews when used, so a phone left in a drawer over a holiday stays signed in.
     session: { expiresIn: 60 * 86400, updateAge: 86400 },
@@ -57,7 +57,6 @@ export const makeAuth = (db: Client, { secret, send, fixedCode, origins }: AuthO
     // In the database, since Workers isolates don't share memory: someone can't ask for codes in a loop,
     // or guess a password through Delete Account with a stolen session.
     rateLimit: { enabled: true, storage: 'database', modelName: 'rate_limit', customRules: { '/email-otp/send-verification-otp': { window: 60, max: 3 }, '/delete-user': { window: 60, max: 5 } } },
-    advanced: { ipAddress: { ipAddressHeaders: ['cf-connecting-ip', 'x-forwarded-for'] } },
     plugins: [
       emailOTP({
         // Only people a business added get a code; anyone else gets the same answer and no email.

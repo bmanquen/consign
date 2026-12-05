@@ -387,6 +387,13 @@ test('only people a business added can set a password and sign in; a code works 
   expect(mail['stranger@example.com']).toBeUndefined();
   // Added by migration with no password yet: the emailed code sets the first one.
   expect(await signIn('admin@example.com')).toBe('');
+  // A page's Origin needn't match the address the server sees: on Expo Hosting they differ.
+  // Better Auth skips its origin check under NODE_ENV=test, so turn it back on as in production.
+  const ctx = await server.auth.$context;
+  expect('skipOriginCheck' in ctx).toBe(true);
+  ctx.skipOriginCheck = false;
+  const fromPage = await handle(new Request('http://x/api/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://page.example', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }, body: JSON.stringify({ email: 'admin@example.com', password: PASSWORD }) }), db, server);
+  expect(((await fromPage.json()) as { code?: string }).code).toBe('INVALID_EMAIL_OR_PASSWORD');
   await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'forget-password' }, '');
   const sent = mail['admin@example.com'];
   expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent === '000000' ? '111111' : '000000', password: PASSWORD }, '')).status).not.toBe(200);
@@ -401,6 +408,16 @@ test('only people a business added can set a password and sign in; a code works 
   expect(await signIn('admin@example.com', 'wrong password!')).toBe('');
   const token = await signIn('admin@example.com');
   expect(token).not.toBe('');
+  // The origin check is off because no cookie session can exist: api.ts drops set-cookie going out and
+  // cookie coming in, so a cookie Better Auth itself issued signs nobody in through it.
+  const direct = await server.auth.handler(new Request('http://x/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'admin@example.com', password: PASSWORD }) }));
+  const cookie = direct.headers.get('set-cookie')?.split(';')[0] ?? '';
+  expect(cookie).toContain('session_token=');
+  await db.execute('DELETE FROM rate_limit');
+  const viaApi = await call('POST', '/auth/sign-in/email', { email: 'admin@example.com', password: PASSWORD }, '');
+  expect([viaApi.status, viaApi.headers.get('set-cookie')]).toEqual([200, null]);
+  const viaCookie = await handle(new Request('http://x/api/auth/get-session', { headers: { cookie } }), db, server);
+  expect(await viaCookie.json()).toBeNull();
   expect((await call('GET', '/stores', undefined, token)).status).toBe(200);
   expect((await call('GET', '/stores', undefined, `${token}x`)).status).toBe(401);
   // Signing out ends that token.
