@@ -58,7 +58,7 @@ and the database client `server.ts` uses from npm.
   `test-password`, emailed codes are 123456, and the old team code is `test-code`
   (stop `server.ts` first).
 - `bun test tools/`: the API on its own, on an in-memory database (`tools/` never makes Exact's build stale).
-- `npx tsc --noEmit` and `npx expo lint`: the API's typecheck and lint. Exact type-checks `app.ts` on
+- `npx tsc --noEmit`, `npx tsc --noEmit -p tools` (the API tests, with Bun's types) and `npx expo lint .`: the typecheck and lint. Exact type-checks `app.ts` on
   every build. Run all of these before declaring a task done.
 
 Where this app differs from Exact's templates on purpose: production's API is Expo Router routes on
