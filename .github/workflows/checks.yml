@@ -20,9 +20,9 @@ jobs:
           mkdir -p .exact && ln -s "$PWD/../exact" .exact/checkout
       - run: npm ci
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npx tsc --noEmit && npx tsc --noEmit -p tools
       - name: Lint
-        run: npx expo lint
+        run: npx expo lint .
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2

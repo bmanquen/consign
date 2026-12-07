@@ -96,15 +96,17 @@ export const dialect = (client: Pick<Client, 'execute' | 'transaction'>): Dialec
   createQueryCompiler: () => new SqliteQueryCompiler(),
   createDriver: (): Driver => {
     type Tx = Awaited<ReturnType<Client['transaction']>>;
-    type Conn = DatabaseConnection & { tx?: Tx };
+    const txs = new WeakMap<DatabaseConnection, Tx>();
     return {
       init: async () => {},
       destroy: async () => {},
       releaseConnection: async () => {},
       acquireConnection: async () => {
-        const conn: Conn = {
+        const conn: DatabaseConnection = {
           async executeQuery(q) {
-            const r = await (conn.tx ?? client).execute({ sql: q.sql, args: q.parameters as InArgs });
+            // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- Kysely passes the values our queries bind; libsql refuses any it can't send.
+            const r = await (txs.get(conn) ?? client).execute({ sql: q.sql, args: q.parameters as InArgs });
+            // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- Kysely's driver contract: rows typed by the query that asked for them.
             return { rows: r.rows as never[], numAffectedRows: BigInt(r.rowsAffected), insertId: r.lastInsertRowid };
           },
           streamQuery: () => {
@@ -114,15 +116,15 @@ export const dialect = (client: Pick<Client, 'execute' | 'transaction'>): Dialec
         return conn;
       },
       beginTransaction: async (conn) => {
-        (conn as Conn).tx = await client.transaction('write');
+        txs.set(conn, await client.transaction('write'));
       },
       commitTransaction: async (conn) => {
-        await (conn as Conn).tx?.commit();
-        (conn as Conn).tx = undefined;
+        await txs.get(conn)?.commit();
+        txs.delete(conn);
       },
       rollbackTransaction: async (conn) => {
-        await (conn as Conn).tx?.rollback();
-        (conn as Conn).tx = undefined;
+        await txs.get(conn)?.rollback();
+        txs.delete(conn);
       },
     };
   },

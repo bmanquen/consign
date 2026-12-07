@@ -9,7 +9,7 @@ import { OFF_BY_ONE } from './db';
 const MAX_COUNT = 1_000_000;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
 const LOW = 3;
-const isId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 const sha = (s: string) => createHash('sha256').update(s).digest();
 
 // The web app's page may be another origin (local dev): every answer, and the preflight, allows it.
@@ -87,16 +87,16 @@ async function applyChange(db: Client, c: Record<string, unknown>, org: string):
   }
   if (c.kind !== 'adjust') return { r: 'unknown' };
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
-  if (!storeId || !productId || !Number.isInteger(delta) || Math.abs(delta as number) > MAX_COUNT) return { r: 'refused', error: INVALID };
+  if (!storeId || !productId || typeof delta !== 'number' || !Number.isInteger(delta) || Math.abs(delta) > MAX_COUNT) return { r: 'refused', error: INVALID };
   // The count and its history row change together, and only if this ID was never applied.
   const once = `${bothExist(6)} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
   const [res] = await db.batch(
     [
       {
         sql: `INSERT INTO stock SELECT ?1, ?2, max(0, ?3) WHERE ${once} ON CONFLICT DO UPDATE SET count = min(?4, max(0, count + ?3))`,
-        args: [storeId, productId, delta as number, MAX_COUNT, id, org],
+        args: [storeId, productId, delta, MAX_COUNT, id, org],
       },
-      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta as number, Date.now(), id, org] },
+      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta, Date.now(), id, org] },
     ],
     'write',
   );
@@ -140,14 +140,14 @@ async function square(req: Request, path: string, db: Client): Promise<Response>
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ client_id: appId, client_secret: secret, code, grant_type: 'authorization_code' }),
     });
-    const t = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const t: Record<string, unknown> = await res.json().catch(() => ({}));
     const fields = [t.merchant_id, t.access_token, t.refresh_token, t.expires_at];
-    if (!res.ok || !fields.every((f) => typeof f === 'string' && f)) return failed();
+    if (!res.ok || !fields.every((f): f is string => typeof f === 'string' && !!f)) return failed();
     // Approving again replaces the tokens.
     await db.execute({
       sql: `INSERT INTO square_connections VALUES (?1, ?2, ?3, ?4, ?5)
             ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5`,
-      args: [...(fields as string[]), Date.now()],
+      args: [...fields, Date.now()],
     });
   } catch {
     return failed();
@@ -179,7 +179,7 @@ const saveClover = (db: Client, merchantId: string, t: CloverToken) =>
   });
 const cloverPost = async (path: string, body: Record<string, string>) => {
   const res = await fetch(cloverHosts().api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const t = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const t: Record<string, unknown> = await res.json().catch(() => ({}));
   return res.ok && isCloverToken(t) ? t : undefined;
 };
 
@@ -364,7 +364,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       }
     }
     case 'GET :list':
-      return send(await names(db, list as List, old, org));
+      return send(await names(db, list === 'stores' ? 'stores' : 'products', old, org));
     // An add from a build already on a phone, which has no ID of its own: the next number.
     // Numbered above every number used, deleted ones too (`retired`): a tap still waiting for a deleted
     // store or product would otherwise land on the new one that took its number.

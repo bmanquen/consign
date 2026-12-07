@@ -24,13 +24,16 @@ beforeEach(async () => {
 });
 
 const call = (method: string, path: string, body?: unknown, code = 'team') =>
-  handle(new Request(`http://x/api${path}`, { method, headers: { 'content-type': 'application/json', ...(code && { authorization: `Bearer ${code}` }) }, body: body && JSON.stringify(body) }), db, server);
+  handle(new Request(`http://x/api${path}`, { method, headers: { 'content-type': 'application/json', ...(code && { authorization: `Bearer ${code}` }) }, body: body ? JSON.stringify(body) : undefined }), db, server);
+// A fetch the API's calls to Square and Clover reach instead of the network.
+const asFetch = (f: (url: string, init?: RequestInit) => Promise<Response>) =>
+  Object.assign((input: RequestInfo | URL, init?: RequestInit) => f(String(input), init), { preconnect: fetch.preconnect });
 const json = async (method: string, path: string, body?: unknown, code?: string) => (await call(method, path, body, code)).json();
 const PASSWORD = 'correct horse battery';
 // Signs in with a password, as the app does, and returns the session token it then sends as the bearer.
 const signIn = async (email: string, password = PASSWORD) => {
   const res = await call('POST', '/auth/sign-in/email', { email, password }, '');
-  return res.ok ? String(((await res.json()) as { token: string }).token) : '';
+  return res.ok ? String((await res.json()).token) : '';
 };
 // A first password (or a forgotten one), set with the code emailed to the address.
 const setPassword = async (email: string, password = PASSWORD) => {
@@ -241,10 +244,10 @@ test('a store owner approves read-only Square access, and only their own browser
 
   const sent: unknown[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: string, init: RequestInit) => {
-    sent.push(JSON.parse(String(init.body)));
+  globalThis.fetch = asFetch(async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)));
     return Response.json({ merchant_id: 'M1', access_token: 'a1', refresh_token: 'r1', expires_at: '2027-01-02T00:00:00Z' });
-  }) as typeof fetch;
+  });
   try {
     // No cookie, a wrong state, or a decline never reaches Square.
     expect((await get(`/square/callback?code=c&state=${state}`)).status).toBe(400);
@@ -252,7 +255,7 @@ test('a store owner approves read-only Square access, and only their own browser
     expect((await get('/square/callback?error=access_denied', `square_state=${state}`)).status).toBe(200);
     expect(sent).toEqual([]);
     const stub = globalThis.fetch;
-    globalThis.fetch = (() => Promise.reject(new Error('offline'))) as unknown as typeof fetch;
+    globalThis.fetch = asFetch(() => Promise.reject(new Error('offline')));
     expect((await get(`/square/callback?code=c&state=${state}`, `square_state=${state}`)).status).toBe(502);
     globalThis.fetch = stub;
     const done = await get(`/square/callback?code=c&state=${state}`, `a=b; square_state=${state}`);
@@ -278,11 +281,11 @@ test('a store owner approves read-only Clover access, and only their own browser
   const sent: string[] = [];
   const realFetch = globalThis.fetch;
   // The token opens merchant M1 only.
-  globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    sent.push(`${url} ${init?.body ?? (init?.headers as Record<string, string>).authorization}`);
+  globalThis.fetch = asFetch(async (url, init) => {
+    sent.push(`${url} ${init?.body ?? new Headers(init?.headers).get('authorization')}`);
     if (url.endsWith('/oauth/v2/token')) return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
     return new Response(null, { status: url.endsWith('/v3/merchants/M1') ? 200 : 401 });
-  }) as typeof fetch;
+  });
   const ok = `code=c&merchant_id=M1&state=${state}`;
   try {
     // No cookie, a wrong state, or a decline never reaches Clover.
@@ -301,7 +304,7 @@ test('a store owner approves read-only Clover access, and only their own browser
   } finally {
     globalThis.fetch = realFetch;
   }
-  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, expires_at FROM clover_connections')).rows.map((r) => Array.from(r as ArrayLike<unknown>));
+  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, expires_at FROM clover_connections')).rows.map((r) => Array.from(r));
   expect(rows).toEqual([['M1', 'a1', 'r1', 1_900_000_000]]);
 });
 
@@ -312,7 +315,7 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
   const realFetch = globalThis.fetch;
   // Like Clover's sandbox: a second request while one is in flight, and the first categories read, get 429.
   let [inFlight, limited] = [0, false];
-  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+  globalThis.fetch = asFetch(async (url, init) => {
     const u = new URL(url);
     expect(u.origin).toBe('https://apisandbox.dev.clover.com');
     if (inFlight++ > 0) return inFlight--, new Response(null, { status: 429 });
@@ -323,7 +326,7 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
       expect(JSON.parse(String(init?.body))).toEqual({ client_id: 'app', refresh_token: 'r1' });
       return Response.json({ access_token: 'new', refresh_token: 'r2', access_token_expiration: 1_900_000_000 });
     }
-    auth.push((init?.headers as Record<string, string>).authorization);
+    auth.push(new Headers(init?.headers).get('authorization') ?? '');
     const offset = Number(u.searchParams.get('offset'));
     if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'C1', name: 'Jen’s Beans' }] });
     // Two pages: a full page of 1000, then the rest.
@@ -339,7 +342,7 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
         { id: 'O2', state: 'open', createdTime: 6, lineItems: { elements: [{ item: { id: 'X' }, name: 'Decaf', price: 1299 }] } },
       ],
     });
-  }) as typeof fetch;
+  });
   let reg;
   try {
     // A whole store's catalog and sales: never with the old team code, only for the admin.
@@ -363,7 +366,7 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
     { orderId: 'O1', at: 5, itemId: 'X', name: 'Decaf', qty: 1, cents: 1299 },
     { orderId: 'O1', at: 5, itemId: '', name: 'Bulk', qty: 2.5, cents: 2000 },
   ]);
-  const saved = (await db.execute('SELECT access_token, refresh_token FROM clover_connections')).rows.map((r) => Array.from(r as ArrayLike<unknown>));
+  const saved = (await db.execute('SELECT access_token, refresh_token FROM clover_connections')).rows.map((r) => Array.from(r));
   expect(saved).toEqual([['new', 'r2']]);
 });
 
@@ -393,7 +396,7 @@ test('only people a business added can set a password and sign in; a code works 
   expect('skipOriginCheck' in ctx).toBe(true);
   ctx.skipOriginCheck = false;
   const fromPage = await handle(new Request('http://x/api/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://page.example', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }, body: JSON.stringify({ email: 'admin@example.com', password: PASSWORD }) }), db, server);
-  expect(((await fromPage.json()) as { code?: string }).code).toBe('INVALID_EMAIL_OR_PASSWORD');
+  expect((await fromPage.json()).code).toBe('INVALID_EMAIL_OR_PASSWORD');
   await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'forget-password' }, '');
   const sent = mail['admin@example.com'];
   expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent === '000000' ? '111111' : '000000', password: PASSWORD }, '')).status).not.toBe(200);

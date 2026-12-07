@@ -11,11 +11,11 @@ export const grants = `net.fetch ${API}\nsqlite.open ${OUTBOX}\ndevice.backgroun
 // IDs are text: a UUID this or another device made, or a number from before ("1").
 type Row = { id: string; name: string; out: number; low: number };
 type Line = { id: string; name: string; count: number };
+const field = (v: unknown, key: string): unknown => (typeof v === 'object' && v !== null ? Reflect.get(v, key) : undefined);
 const isRow = (v: unknown): v is Row =>
-  v !== null && typeof v === 'object' && typeof (v as Row).id === 'string' && typeof (v as Row).name === 'string' &&
-  Number.isInteger((v as Row).out) && Number.isInteger((v as Row).low);
+  typeof field(v, 'id') === 'string' && typeof field(v, 'name') === 'string' && Number.isInteger(field(v, 'out')) && Number.isInteger(field(v, 'low'));
 const isLine = (v: unknown): v is Line =>
-  v !== null && typeof v === 'object' && typeof (v as Line).id === 'string' && typeof (v as Line).name === 'string' && Number.isInteger((v as Line).count);
+  typeof field(v, 'id') === 'string' && typeof field(v, 'name') === 'string' && Number.isInteger(field(v, 'count'));
 
 // The session token (or, on a phone signed in before email sign-in, the old team code) travels as a bearer token.
 const request = (code: string, path: string, init: RequestInit = {}, timeout = 10000) =>
@@ -36,10 +36,10 @@ async function write(code: string, path: string, init: RequestInit) {
   try {
     const res = await request(code, path, init);
     if (res.ok) return { ok: true, error: '' };
-    const body = (await res.json().catch(() => ({}))) as { error?: unknown };
+    const body: { error?: unknown } = await res.json().catch(() => ({}));
     return { ok: false, error: typeof body.error === 'string' ? body.error : 'The server had a problem. Try again.' };
   } catch (e) {
-    if ((e as { code?: string }).code === 'bake') throw e; // no server at build
+    if (errCode(e) === 'bake') throw e; // no server at build
     return { ok: false, error: 'Can’t reach the server. Check your connection and try again.' };
   }
 }
@@ -57,7 +57,7 @@ async function names(code: string, list: List, storage: Storage): Promise<Result
     return body.map((r) => ({ id: r.id, name: r.name, out: r.out, low: r.low }));
   });
   if (got === 'denied') return { code, denied: true, items: [], offline: false };
-  const items = withAdds(got.value, waiting, list, { out: 0, low: 0 });
+  const items = withAdds(got.value, waiting, list, (id, name) => ({ id, name, out: 0, low: 0 }));
   return { code, denied: false, items: list === 'stores' ? await withWaitingTotals(storage, waiting, items) : items, offline: got.offline };
 }
 
@@ -75,9 +75,9 @@ type Storage = Parameters<Sources['loadStock']>[2];
 // change that added it, on the device and the server alike, so nothing waiting needs rewriting once the
 // server takes the add. A new kind is one more member here and one more case in the server's applyChange.
 type Queued = { id: string } & ({ kind: 'adjust'; storeId: string; productId: string; delta: number } | { kind: 'add'; list: List; name: string });
-const errCode = (e: unknown) => (e as { code?: string } | null)?.code;
+const errCode = (e: unknown) => field(e, 'code');
 // Off the network (no connection, or it timed out), as opposed to an answer the server gave.
-const unreachable = (e: unknown) => ['Network', 'Timeout'].includes((e as { kind?: string } | null)?.kind ?? '');
+const unreachable = (e: unknown) => ['Network', 'Timeout'].some((kind) => field(e, 'kind') === kind);
 
 // Work that runs one at a time, in the order it was asked for.
 const inTurn = () => {
@@ -156,13 +156,13 @@ type Item = Result<'loadStores'>['items'][number];
 const LOW = 3;
 const byName = <T extends { name: string }>(xs: T[]) => xs.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 // A list with this device's waiting adds to it, in the server's order (by name).
-const withAdds = <T extends { id: string; name: string }>(xs: T[], waiting: Queued[], list: List, rest: Omit<T, 'id' | 'name'>) => {
-  const adds = waiting.filter((q) => q.kind === 'add' && q.list === list && !xs.some((x) => x.id === q.id));
-  return adds.length ? byName([...xs, ...adds.map((q) => ({ ...rest, id: q.id, name: (q as { name: string }).name }) as T)]) : xs;
+const withAdds = <T extends { id: string; name: string }>(xs: T[], waiting: Queued[], list: List, make: (id: string, name: string) => T) => {
+  const adds = waiting.flatMap((q) => (q.kind === 'add' && q.list === list && !xs.some((x) => x.id === q.id) ? [make(q.id, q.name)] : []));
+  return adds.length ? byName([...xs, ...adds]) : xs;
 };
 // A store's lines with this device's waiting changes on top: its new products (at 0) and its taps and typed counts.
 const withPending = (lines: Lines, waiting: Queued[], store: string) =>
-  withAdds(lines, waiting, 'products', { count: 0 }).map((l) => ({
+  withAdds(lines, waiting, 'products', (id, name) => ({ id, name, count: 0 })).map((l) => ({
     ...l,
     count: waiting.reduce(
       (n, q) =>
@@ -188,7 +188,7 @@ const sending = new Set<string>();
 
 const queued = async (storage: Storage, team: string): Promise<Queued[]> =>
   ((await outbox(storage, (db) => db.query('SELECT id, kind, payload FROM pending WHERE code = ? ORDER BY seq', [team])))?.rows ?? []).map(
-    ([id, kind, payload]) => ({ ...JSON.parse(String(payload)), id: String(id), kind }) as Queued,
+    ([id, kind, payload]): Queued => ({ ...JSON.parse(String(payload)), id: String(id), kind }),
   );
 const enqueue = (storage: Storage, team: string, { id, kind, ...payload }: Queued) =>
   outbox(storage, (db) => db.execute('INSERT INTO pending (id, code, kind, payload) VALUES (?, ?, ?, ?)', [id, team, kind, JSON.stringify(payload)]));
@@ -208,7 +208,7 @@ async function flush(storage: Storage, team: string): Promise<string> {
       throw e;
     });
     if (!res?.ok) return retryLater(refused);
-    const body = (await res.json().catch(() => ({}))) as { results?: Outcome[] };
+    const body: { results?: Outcome[] } = await res.json().catch(() => ({}));
     const outcomes = (body.results ?? []).filter((o) => batch.some((q) => q.id === o.id));
     const done = outcomes.filter((o) => !o.retry);
     // The first refusal explains the ones after it (taps on a refused add), so it's the one shown.
@@ -253,7 +253,7 @@ const AUTH_ERRORS: Record<string, string> = {
 async function authPost(path: string, body: unknown, code = ''): Promise<{ ok: boolean; error: string; token?: unknown }> {
   try {
     const res = await request(code, path, { method: 'POST', body: JSON.stringify(body) });
-    const got = (await res.json().catch(() => ({}))) as { token?: unknown; code?: unknown };
+    const got: { token?: unknown; code?: unknown } = await res.json().catch(() => ({}));
     if (res.ok) return { ok: true, error: '', token: got.token };
     const error = res.status === 429 ? 'Too many tries. Wait a minute and try again.' : AUTH_ERRORS[String(got.code)] ?? 'The server had a problem. Try again.';
     return { ok: false, error };
@@ -349,14 +349,17 @@ export const answer: Answer = (source, args, store, storage, native) => sources[
 type StockAnswer = Result<'loadStock'>;
 export const overlay: Overlay = (source, args, answer, writes) => {
   if (source !== 'loadStock') return undefined;
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- Overlay is generic in its source, which a check of `source` can't narrow.
   const [, store] = args as [string, string];
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the same: loadStock's answer.
   const shown = answer as StockAnswer;
   let lines = shown.lines;
   for (const w of writes) {
     if (w.answered || w.source !== 'adjustStock') continue;
-    const [, wStore, product, n] = w.args as [string, string, string, number];
+    const [, wStore, product, n] = w.args;
     if (wStore !== store) continue;
     lines = lines.map((l) => (l.id !== product ? l : { ...l, count: Math.min(1_000_000, Math.max(0, l.count + n)) }));
   }
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the same: Result<S> for S = 'loadStock'.
   return { ...shown, lines } as never;
 };
