@@ -575,6 +575,11 @@ test "the admin adds a business and a person, who signs in to its stores and add
   clock data
   expect state orgList.orgs.0.people.0.email == "jo@farm.example"
   expect state orgList.orgs.0.people.0.role == "owner"
+  tap "remove-jo@farm.example"
+  clock settle
+  tap "remove-person-cancel"
+  clock data
+  expect state orgList.orgs.0.people.length == 1
   tap "link-Farm-Airport"
   clock data
   expect state orgList.orgs.0.stores.0.linked == true
