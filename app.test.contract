@@ -580,6 +580,17 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "remove-person-cancel"
   clock data
   expect state orgList.orgs.0.people.length == 1
+  type "email-Farm" "sam@farm.example"
+  tap "member-Farm"
+  tap "add-person-Farm"
+  clock data
+  expect state orgList.orgs.0.people.length == 2
+  tap "remove-sam@farm.example"
+  clock settle
+  tap "remove-person-confirm"
+  clock data
+  expect state orgList.orgs.0.people.length == 1
+  expect state orgList.orgs.0.people.0.email == "jo@farm.example"
   tap "link-Farm-Airport"
   clock data
   expect state orgList.orgs.0.stores.0.linked == true

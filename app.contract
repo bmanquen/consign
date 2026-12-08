@@ -524,9 +524,10 @@ component App
                                 column flex=1 min-width=0
                                   text p.email font-size="1rem" color="ink" overflow-wrap="anywhere"
                                   text (p.role == "owner" ? "Owner" : "Member") font-size="0.8125rem" color="ink.muted"
-                                button press=askRemovePerson(o.id, o.name, p.id, p.email) aria-label=`Remove ${p.email}` testId=`remove-${p.email}`
-                                  appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" padding="0px 12px" margin-right="-12px" border="none" border-radius="8px" background-color="transparent" flex-shrink=0
-                                  text "Remove" font-size="0.875rem" color="ink.delete"
+                                if p.email != email
+                                  button press=askRemovePerson(o.id, o.name, p.id, p.email) aria-label=`Remove ${p.email}` testId=`remove-${p.email}`
+                                    appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" padding="0px 12px" margin-right="-12px" border="none" border-radius="8px" background-color="transparent" flex-shrink=0
+                                    text "Remove" font-size="0.875rem" color="ink.delete"
                             row align-items="center" gap="8px"
                               input type="email" value=(personOrg == o.id ? personEmail : "") input=editPerson(o.id) submit=addPerson(o.id) placeholder="person@business.com"
                                 aria-label=`Add a person to ${o.name}` autocapitalize="none" autocorrect="off" testId=`email-${o.name}` flex=1 min-width=0
@@ -800,7 +801,7 @@ component App
       // React Native asks with Alert.alert (iOS) or the browser's confirm() (web): this question, Cancel and Delete.
       // The text line makes it an alert: without one it is a chooser, which Android does not show.
       dialog id="remove" role="alertdialog" aria-label=(doomedList == "stores" ? `Remove ${doomedName} from your stores?` : `Delete ${doomedName} and its stock counts?`)
-        text (doomedList == "stores" ? "Other businesses that sell there keep it and its counts. You can add it back later." : "This can’t be undone.")
+        text (doomedList == "stores" ? "Other businesses that sell there keep it and its counts. If none do, it’s deleted with its counts." : "This can’t be undone.")
         button commandfor="remove" command="close" testId="remove-cancel"
           text "Cancel"
         button press=remove destructive=true commandfor="remove" command="close" testId="remove-confirm"
