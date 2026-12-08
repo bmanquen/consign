@@ -2,9 +2,16 @@
 // The UI tests (app.test.contract) cover the paths the app takes; these cover the server's refusals.
 import { createClient } from '@libsql/client';
 import { beforeEach, expect, test } from 'bun:test';
+import { createSync } from 'exact-sync/client';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { moveOldOutbox } from '../src/oldOutbox.ts';
 import { handle, type Server } from '../src/server/api.ts';
 import { makeAuth } from '../src/server/auth.ts';
 import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
+import { adjust, kinds, TEAM } from '../src/sync.ts';
 
 let db: ReturnType<typeof createClient>;
 let server: Server;
@@ -501,4 +508,122 @@ test('a vendor sees and changes only its own products, and the old team code is 
   // Taken out of the business, the farm's session stops working at once.
   await db.execute("DELETE FROM member WHERE userId = 'farm@example.com'");
   expect((await call('GET', '/products', undefined, farm)).status).toBe(401);
+});
+
+test('exact-sync changes apply once, and a change ID the old endpoints already took is never applied again', async () => {
+  await call('POST', '/stores', { name: 'Downtown' });
+  await call('POST', '/products', { name: 'Decaf' });
+  const synced = async (changes: unknown[], code = 'team', clientId = 'phone-1') =>
+    (await json('POST', '/changes', { v: 1, clientId, changes: changes.map((c, i) => ({ seq: i + 1, userId: 'team', ...Object(c) })) }, code)).results;
+  const tap = (id: string, delta: number) => ({ id, kind: 'stock.adjust@1', payload: { storeId: '1', productId: '1', delta } });
+  await call('POST', '/adjust', { storeId: 1, productId: 1, delta: 2, changeId: 'via-adjust' });
+  await json('POST', '/changes', { changes: [{ id: 'via-old-changes', kind: 'adjust', storeId: '1', productId: '1', delta: 3 }] });
+  expect(await synced([tap('via-adjust', 2), tap('via-old-changes', 3), tap('new', 1)])).toEqual([
+    { id: 'via-adjust', ok: true },
+    { id: 'via-old-changes', ok: true },
+    { id: 'new', ok: true },
+  ]);
+  expect(await synced([tap('via-adjust', 2), tap('via-old-changes', 3), tap('new', 1)])).toEqual([
+    { id: 'via-adjust', ok: true },
+    { id: 'via-old-changes', ok: true },
+    { id: 'new', ok: true },
+  ]);
+  expect((await call('POST', '/adjust', { storeId: 1, productId: 1, delta: 1, changeId: 'new' })).status).toBe(200);
+  expect(await json('GET', '/stores/1/stock?ids=text')).toEqual([{ id: '1', name: 'Decaf', count: 6 }]);
+  expect((await db.execute("SELECT id FROM stock_changes ORDER BY id")).rows.map((r) => r.id)).toEqual(['new', 'via-adjust', 'via-old-changes']);
+  expect(await synced([tap('gone', -1), { id: 'dup', kind: 'names.add@1', payload: { list: 'stores', id: 'dup', name: 'downtown' } }], 'team', 'phone-2')).toEqual([
+    { id: 'gone', ok: true },
+    { id: 'dup', ok: false, error: '“Downtown” is already on the list.' },
+  ]);
+  expect((await call('POST', '/changes', { v: 1, clientId: 'phone-3', changes: [{ ...tap('x', 1), seq: 1, userId: 'team' }] }, 'nope')).status).toBe(401);
+});
+
+test('an exact-sync change is the signed-in person’s, applied for their business', async () => {
+  await call('POST', '/stores', { name: 'Co-op' });
+  await call('POST', '/products', { name: 'Decaf' });
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  const send = async (userId: string, changes: unknown[]) =>
+    call('POST', '/changes', { v: 1, clientId: 'farm-phone', changes: changes.map((c, i) => ({ seq: i + 1, userId, ...Object(c) })) }, farm);
+  expect((await send('team', [{ id: 'f0', kind: 'names.add@1', payload: { list: 'products', id: 'f0', name: 'Eggs' } }])).status).toBe(403);
+  const res = await send('farm@example.com', [
+    { id: 'f1', kind: 'names.add@1', payload: { list: 'products', id: 'f1', name: 'Decaf' } },
+    { id: 'f2', kind: 'stock.adjust@1', payload: { storeId: '1', productId: 'f1', delta: 2 } },
+    { id: 'f3', kind: 'stock.adjust@1', payload: { storeId: '1', productId: '1', delta: 9 } },
+  ]);
+  expect((await res.json()).results).toEqual([
+    { id: 'f1', ok: true },
+    { id: 'f2', ok: true },
+    { id: 'f3', ok: false, error: 'That product or store was removed. The list is up to date now.' },
+  ]);
+  expect(await json('GET', '/stores/1/stock?ids=text', undefined, farm)).toEqual([{ id: 'f1', name: 'Decaf', count: 2 }]);
+  expect(await json('GET', '/stores/1/stock?ids=text')).toEqual([{ id: '1', name: 'Decaf', count: 0 }]);
+});
+
+const deviceStorage = (dir: string) => ({
+  sqlite: {
+    async open(path: string) {
+      const file = join(dir, path.replace(/^app:\//, ''));
+      mkdirSync(dirname(file), { recursive: true });
+      const db = new DatabaseSync(file);
+      const run = (sql: string, params: SQLInputValue[] = []) => db.prepare(sql).run(...params);
+      return {
+        execute: async (sql: string, params?: SQLInputValue[]) => run(sql, params),
+        query: async (sql: string, params: SQLInputValue[] = []) => ({ rows: db.prepare(sql).all(...params).map((row) => Object.values(row)) }),
+        transaction: async (commands: { sql: string; params?: SQLInputValue[] }[]) => {
+          db.exec('BEGIN');
+          try {
+            commands.forEach((c) => run(c.sql, c.params));
+            db.exec('COMMIT');
+          } catch (e) {
+            db.exec('ROLLBACK');
+            throw e;
+          }
+        },
+        close: async () => db.close(),
+      };
+    },
+  },
+});
+
+test('taps waiting in the old outbox.db move to exact-sync once and reach the server once, even one it already took or one moved before the app stopped; one the server would refuse is left out', async () => {
+  await call('POST', '/stores', { name: 'Downtown' });
+  await call('POST', '/products', { name: 'Decaf' });
+  const dir = mkdtempSync(join(tmpdir(), 'consign-device-'));
+  mkdirSync(join(dir, 'data'));
+  const old = new DatabaseSync(join(dir, 'data/outbox.db'));
+  old.exec(`CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, code TEXT NOT NULL, store INTEGER NOT NULL, product INTEGER NOT NULL, delta INTEGER NOT NULL);
+    CREATE TABLE pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, code TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);
+    CREATE TABLE seen (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO outbox (id, code, store, product, delta) VALUES ('oldest', 'team', 1, 1, 1);
+    INSERT INTO pending (id, code, kind, payload) VALUES
+      ('lost-reply', 'team', 'adjust', '{"storeId":"1","productId":"1","delta":2}'),
+      ('oat', 'team', 'add', '{"list":"products","name":"Oat milk"}'),
+      ('on-oat', 'team', 'adjust', '{"storeId":"1","productId":"oat","delta":4}'),
+      ('too-big', 'team', 'adjust', '{"storeId":"1","productId":"1","delta":2000000}'),
+      ('ended-session', 'old-token', 'adjust', '{"storeId":"1","productId":"1","delta":100}');`);
+  old.close();
+  await json('POST', '/changes', { changes: [{ id: 'lost-reply', kind: 'adjust', storeId: '1', productId: '1', delta: 2 }] });
+  const storage = deviceStorage(dir);
+  const sync = createSync({
+    storage,
+    db: 'app:/data/sync.db',
+    url: 'http://x/api',
+    kinds,
+    session: () => ({ user: TEAM, headers: { authorization: 'Bearer team' } }),
+    fetch: (url, init) => handle(new Request(url, init), db, server),
+  });
+  await sync.enqueue(adjust({ storeId: '1', productId: '1', delta: 1 }), { id: 'oldest' });
+  await moveOldOutbox(storage, sync, 'team');
+  await moveOldOutbox(storage, sync, 'team');
+  expect((await sync.pending()).map((w) => w.id)).toEqual(['oldest', 'lost-reply', 'oat', 'on-oat']);
+  expect(await sync.flush()).toEqual(['oldest', 'lost-reply', 'oat', 'on-oat'].map((id) => ({ id, ok: true })));
+  expect(await json('GET', '/stores/1/stock?ids=text')).toEqual([
+    { id: '1', name: 'Decaf', count: 3 },
+    { id: 'oat', name: 'Oat milk', count: 4 },
+  ]);
+  const after = new DatabaseSync(join(dir, 'data/outbox.db'));
+  expect(after.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()).toEqual([]);
+  after.close();
 });

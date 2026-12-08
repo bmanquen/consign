@@ -124,12 +124,12 @@ component App
   resource host = whichHost() as shape Host else empty()
   resource page = exactPage() as shape Page
   derive android = page.platform == "android"
-  resource stores = loadStores(code) as shape Names else empty()
-  resource products = loadProducts(code) as shape Names else empty()
+  resource stores = loadStores(code, email) as shape Names else empty()
+  resource products = loadProducts(code, email) as shape Names else empty()
   // The picked store while it still exists, else the first one.
   derive current = stores.items.map(s => s.id).includes(picked) ? picked : match first(stores.items) { case some(s) => s.id, case none => "" }
   derive currentName = match first(stores.items.filter(s => s.id == current)) { case some(s) => s.name, case none => "" }
-  resource stock = loadStock(code, current) as shape Stock else empty()
+  resource stock = loadStock(code, email, current) as shape Stock else empty()
   mutation asked as shape Reply then afterAsk
   mutation verified as shape Session then afterVerify
   mutation deleted as shape Reply then afterDelete
@@ -193,10 +193,10 @@ component App
     refresh products
     refresh stock
   action sendWaiting
-    send synced = sendWaiting(code)
+    send synced = sendWaiting(code, email)
   // A background sync wake (app.ts registers one while changes wait): send them, even with no window.
   action outboxDue(tag: string, e: SyncEvent)
-    send synced = sendWaiting(code)
+    send synced = sendWaiting(code, email)
   action tab(name: string)
     nav = select(nav, name)
   action follow(url: string)
@@ -209,10 +209,9 @@ component App
   // Digits only, as the code is: a pasted "123 456" or "Code: 123456" still works.
   action editOtp(v: string)
     draftOtp = v.split("").filter(c => "0123456789".includes(c)).join("")
-  // `code` goes along so app.ts moves this device's waiting changes to the new sign-in first.
   action signIn
     if typedEmail.includes("@") and draftPassword != "" and not pending(verified)
-      send verified = signIn(typedEmail, draftPassword, code)
+      send verified = signIn(typedEmail, draftPassword, code, email)
       quiet = false
   // Return in the email field: sends the code while setting a password, else signs in.
   action submitEmail
@@ -240,7 +239,7 @@ component App
       quiet = true
   action setPassword
     if draftOtp.length == 6 and draftPassword != "" and not pending(verified)
-      send verified = setPassword(codeSentTo, draftOtp, draftPassword, code)
+      send verified = setPassword(codeSentTo, draftOtp, draftPassword, code, email)
       quiet = false
   action afterVerify
     if verifiedToken != ""
@@ -263,7 +262,7 @@ component App
     showModal("sign-out")
   // Ends the session on the server and forgets it on this device; the sign-in screen shows again.
   action signOut
-    send cleared = clearDevice(code)
+    send cleared = clearDevice(code, email)
     code = ""
     email = ""
     undoShown = false
@@ -277,7 +276,7 @@ component App
   // The server refuses a delete without the account's password.
   action deleteAccount
     if deletePassword != "" and not pending(deleted)
-      send deleted = deleteAccount(code, deletePassword)
+      send deleted = deleteAccount(code, email, deletePassword)
   action afterDelete
     deletePassword = ""
     if replyError(deleted) == ""
@@ -307,7 +306,7 @@ component App
     needsOnly = on
 
   action adjust(id: string, delta: number)
-    send adjusted = adjustStock(code, current, id, delta)
+    send adjusted = adjustStock(code, email, current, id, delta)
     lastWrite = "adjusted"
   // The field takes digits only: other characters are dropped as they're typed or pasted ("1,500" is 1500),
   // and an edit with no digits at all ("abc" over 40) leaves the field as it was.
@@ -323,7 +322,7 @@ component App
       countId = ""
       if n != before
         // Sent as the difference from the count shown, as +/− are, so a tap someone else made meanwhile stays.
-        send counted = adjustStock(code, current, id, n - before)
+        send counted = adjustStock(code, email, current, id, n - before)
         lastWrite = "counted"
         undoStore = current
         undoProduct = id
@@ -334,7 +333,7 @@ component App
   // Undo takes back only this change, as +/− do, so a tap someone else made meanwhile stays.
   action undo
     if canUndo
-      send adjusted = adjustStock(code, undoStore, undoProduct, undoBefore - undoCount)
+      send adjusted = adjustStock(code, email, undoStore, undoProduct, undoBefore - undoCount)
       lastWrite = "adjusted"
     undoShown = false
   action dismissUndo
@@ -348,7 +347,7 @@ component App
   action addNew(list: string)
     let name = (list == "products" ? newProduct : newStore).trim()
     if name != "" and not pending(added) and (list == "products" ? dupProduct : dupStore) == ""
-      send added = addName(code, list, name)
+      send added = addName(code, email, list, name)
       lastWrite = "added"
       addingTo = list
       addedName = name
@@ -366,7 +365,7 @@ component App
     doomedName = name
     showModal("remove")
   action remove
-    send removed = removeName(code, doomedList, doomedId)
+    send removed = removeName(code, email, doomedList, doomedId)
     lastWrite = "removed"
 
   view

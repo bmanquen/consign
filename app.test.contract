@@ -221,7 +221,7 @@ test "add stores and products, delete a product"
   tap "add-stores"
   clock data
   expect state newStore == ""
-  expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
+  expect tree has "stores-1cfccacc-098e-4bf9-b5d7-d7d941168a92"
   // The same name again, in any case, says so under the field as it's typed, and can't be added.
   type "new-stores" "downtown"
   expect text "add-note-stores" == "“Downtown” is already on the list."
@@ -239,16 +239,16 @@ test "add stores and products, delete a product"
   type "new-products" "Decaf"
   type "new-products" key "Enter"
   clock data
-  expect tree has "products-da7492b9-2c87-4d41-a6bd-edf369b86abf"
-  tap "products-02e47184-74e9-4153-bcc4-3d9213f0938d-delete"
+  expect tree has "products-9e983c69-c36c-4726-acb5-91ac1bb30970"
+  tap "products-2a5b21d8-53f9-4264-8452-997888539616-delete"
   clock settle
   tap "remove-confirm"
   clock data
-  expect tree missing "products-02e47184-74e9-4153-bcc4-3d9213f0938d"
+  expect tree missing "products-2a5b21d8-53f9-4264-8452-997888539616"
   tap "tab-stock"
   clock data
-  expect tree missing "line-02e47184-74e9-4153-bcc4-3d9213f0938d"
-  expect tree has "line-da7492b9-2c87-4d41-a6bd-edf369b86abf"
+  expect tree missing "line-2a5b21d8-53f9-4264-8452-997888539616"
+  expect tree has "line-9e983c69-c36c-4726-acb5-91ac1bb30970"
 
 // The test drive's crypto.randomUUID is seeded, so the IDs this device gives the product and the store are the same every run.
 test "a store and a product added offline take taps and a typed count, and reach the server once"
@@ -275,15 +275,15 @@ test "a store and a product added offline take taps and a typed count, and reach
   // Airport sorts first, so it's the store shown, with the new product at 0.
   expect text "store-name" == "Airport"
   expect state stock.lines.0.name == "Oat milk"
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
+  tap "plus-1cfccacc-098e-4bf9-b5d7-d7d941168a92"
+  tap "plus-1cfccacc-098e-4bf9-b5d7-d7d941168a92"
   clock data
-  type "count-deb201fb-035c-4c32-bbbf-3da08991a485" "7"
-  type "count-deb201fb-035c-4c32-bbbf-3da08991a485" key "Tab"
+  type "count-1cfccacc-098e-4bf9-b5d7-d7d941168a92" "7"
+  type "count-1cfccacc-098e-4bf9-b5d7-d7d941168a92" key "Tab"
   clock data
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
+  tap "plus-1cfccacc-098e-4bf9-b5d7-d7d941168a92"
   clock data
-  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
+  expect text "count-1cfccacc-098e-4bf9-b5d7-d7d941168a92" == "8"
   expect text "sync-label" == "Offline · 6 waiting"
   pass fetch "http://127.0.0.1:8787"
   clock +10000
@@ -291,8 +291,8 @@ test "a store and a product added offline take taps and a typed count, and reach
   clock settle
   // The typed 7 went as +5 (7 less the 2 shown), so the server adds up to the same 8.
   expect text "sync-label" == "Saved"
-  expect state current == "02e47184-74e9-4153-bcc4-3d9213f0938d"
-  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
+  expect state current == "9e983c69-c36c-4726-acb5-91ac1bb30970"
+  expect text "count-1cfccacc-098e-4bf9-b5d7-d7d941168a92" == "8"
   // Another device sees them under the server's IDs.
   tap "sign-out"
   clock settle
@@ -305,7 +305,7 @@ test "a store and a product added offline take taps and a typed count, and reach
   clock settle
   // The server kept the IDs this device made.
   expect text "store-name" == "Airport"
-  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
+  expect text "count-1cfccacc-098e-4bf9-b5d7-d7d941168a92" == "8"
 
 test "waiting changes go out as soon as the connection comes back"
   stored code "test-code"
@@ -351,7 +351,7 @@ test "a name someone else added while this device was offline is refused and say
   tap "tab-stock"
   clock data
   clock settle
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
+  tap "plus-1cfccacc-098e-4bf9-b5d7-d7d941168a92"
   clock data
   request POST "/products" {"name": "decaf"} as test-code
   pass fetch "http://127.0.0.1:8787"
@@ -539,7 +539,7 @@ test "text typed while an add saves stays in the field"
   clock data
   tap "tab-products"
   // The server takes House Blend 200 ms later, while Decaf is being typed.
-  answer fetch "http://127.0.0.1:8787/changes" method POST with 200 {"results": [{"id": "deb201fb-035c-4c32-bbbf-3da08991a485", "ok": true, "itemId": 1}]} after 200
+  answer fetch "http://127.0.0.1:8787/changes" method POST with 200 {"results": [{"id": "1cfccacc-098e-4bf9-b5d7-d7d941168a92", "ok": true}]} after 200
   type "new-products" "House Blend"
   tap "add-products"
   type "new-products" "Decaf"

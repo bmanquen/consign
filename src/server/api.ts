@@ -2,11 +2,13 @@
 // The Exact app's REST API. Expo Hosting serves it at /api/* (src/app/api/[...path]+api.ts);
 // server.ts serves it on 127.0.0.1:8787 for local dev and Exact's tests.
 import type { Client } from '@libsql/client/web';
+import { Refusal, type AdapterTx } from 'exact-sync';
+import { changesHandler, type SyncDb } from 'exact-sync/server';
+import { sqlite } from 'exact-sync/server/sqlite';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { applyAdd, applyAdjust, INVALID, isKey, kinds, MAX_COUNT, OFF_BY_ONE, REMOVED, taken, TEAM } from '../sync';
 import type { Auth } from './auth';
-import { OFF_BY_ONE } from './db';
 
-const MAX_COUNT = 1_000_000;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
 const LOW = 3;
 const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
@@ -15,7 +17,6 @@ const sha = (s: string) => createHash('sha256').update(s).digest();
 // The web app's page may be another origin (local dev): every answer, and the preflight, allows it.
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, DELETE' };
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
-const REMOVED = 'That product or store was removed. The list is up to date now.';
 const removed = () => send({ error: REMOVED }, 409);
 // The store, and the product in the signed-in organization (its ID at ?<org>).
 const bothExist = (org: number) => `EXISTS (SELECT 1 FROM stores WHERE id = ?1) AND EXISTS (SELECT 1 FROM products WHERE id = ?2 AND org_id = ?${org})`;
@@ -45,65 +46,47 @@ const names = async (db: Client, list: List, old: boolean, org: string) =>
   );
 
 type List = 'products' | 'stores';
-// A change's ID, and a store's or product's: a UUID a phone made, or a number from before (as text).
-const isKey = (v: unknown): v is string => typeof v === 'string' && /^[\w-]{1,64}$/.test(v);
 // Builds already on phones send row IDs as numbers.
 const keyOf = (v: unknown) => (isId(v) ? String(v) : isKey(v) ? v : undefined);
-const INVALID = 'Invalid request.';
-const taken = (name: string) => `“${name}” is already on the list.`;
 
 type Applied = { r: 'applied' } | { r: 'refused'; error: string } | { r: 'unknown' };
-// One change from a device's outbox, applied at most once by its ID: `applied` the first time and on
-// every resend after a lost reply, `refused` (the device drops it and says why), or `unknown` for a kind
-// this server doesn't handle yet (a newer app), which the device keeps and resends.
-// - adjust: adds its delta (a typed count is sent as one too: the typed number less the one shown).
-// - add: a new store or product, whose ID is the change's (a UUID the device made); a name already on
-//   the list, in any case, is refused.
-// A product belongs to the signed-in organization (`org`): another organization's products are never
-// found, so changing one is refused as removed. Stores are shared for now (issue #21).
-async function applyChange(db: Client, c: Record<string, unknown>, org: string): Promise<Applied> {
+async function applyOld(db: Client, c: Record<string, unknown>, org: string): Promise<Applied> {
   if (!isKey(c.id)) return { r: 'refused', error: INVALID };
   const { id } = c;
+  const run = async (apply: (tx: AdapterTx) => Promise<void>): Promise<Applied> => {
+    try {
+      await syncDb(db).transaction(apply);
+      return { r: 'applied' };
+    } catch (e) {
+      if (e instanceof Refusal) return { r: 'refused', error: e.message };
+      throw e;
+    }
+  };
   if (c.kind === 'add') {
-    const { list } = c;
-    const name = typeof c.name === 'string' ? c.name.trim() : '';
-    if ((list !== 'products' && list !== 'stores') || !name || name.length > 100) return { r: 'refused', error: 'Enter a name of up to 100 characters.' };
-    // One statement, so two people adding the same name at once can't both get in.
-    // shortcut: SQLite's lower() folds A–Z only, so "Café" and "CAFÉ" both get in; fine for store and product names.
-    // shortcut: a resend after the item was deleted adds it again; keep added IDs if that ever happens.
-    // A product's name is taken only within its organization: two farms can both sell "Eggs".
-    const [cols, own, args] = list === 'products' ? [', org_id', ' AND org_id = ?3', [id, name, org]] : ['', '', [id, name]];
-    const res = await db.execute({
-      sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`,
-      args,
-    });
-    if (res.rowsAffected > 0) return { r: 'applied' };
-    // Named as it's stored ("Downtown"), not as typed ("downtown"), so people see which row matches.
-    const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}) ORDER BY id = ?1 DESC LIMIT 1`, args });
-    const row = same.rows[0];
-    // A resend of this add, not another row that happens to have its ID.
-    if (row && String(row.id) === id) return String(row.name).toLowerCase() === name.toLowerCase() ? { r: 'applied' } : { r: 'refused', error: INVALID };
-    return { r: 'refused', error: taken(String(row?.name ?? name)) };
+    const { list, name } = c;
+    if ((list !== 'products' && list !== 'stores') || typeof name !== 'string') return { r: 'refused', error: 'Enter a name of up to 100 characters.' };
+    return run((tx) => applyAdd(tx, org, { list, id, name }));
   }
   if (c.kind !== 'adjust') return { r: 'unknown' };
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
   if (!storeId || !productId || typeof delta !== 'number' || !Number.isInteger(delta) || Math.abs(delta) > MAX_COUNT) return { r: 'refused', error: INVALID };
-  // The count and its history row change together, and only if this ID was never applied.
-  const once = `${bothExist(6)} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
-  const [res] = await db.batch(
-    [
-      {
-        sql: `INSERT INTO stock SELECT ?1, ?2, max(0, ?3) WHERE ${once} ON CONFLICT DO UPDATE SET count = min(?4, max(0, count + ?3))`,
-        args: [storeId, productId, delta, MAX_COUNT, id, org],
-      },
-      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta, Date.now(), id, org] },
-    ],
-    'write',
-  );
-  if (res.rowsAffected > 0) return { r: 'applied' };
-  const seen = await db.execute({ sql: 'SELECT 1 FROM stock_changes WHERE id = ?', args: [id] });
-  return seen.rows.length ? { r: 'applied' } : { r: 'refused', error: REMOVED };
+  return run((tx) => applyAdjust(tx, org, id, { storeId, productId, delta }));
 }
+
+const syncDbs = new WeakMap<Client, SyncDb>();
+const syncDb = (db: Client) => {
+  const made = syncDbs.get(db) ?? sqlite(db);
+  syncDbs.set(db, made);
+  return made;
+};
+const changeRoutes = new WeakMap<Server, (req: Request) => Promise<Response>>();
+const changesRoute = (db: Client, server: Server) => {
+  const made =
+    changeRoutes.get(server) ??
+    changesHandler({ db: syncDb(db), kinds, user: async (req) => (await signedIn(req, db, server))?.user ?? null, cors: { origin: '*' } });
+  changeRoutes.set(server, made);
+  return made;
+};
 
 // Read-only on purpose: no _WRITE scope.
 const SQUARE_SCOPES = 'MERCHANT_PROFILE_READ ITEMS_READ INVENTORY_READ ORDERS_READ';
@@ -295,7 +278,7 @@ export type Server = {
 // `Authorization: Bearer …`. A session acts for one organization the person belongs to.
 async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }: Server) {
   const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
-  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false };
+  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false, user: TEAM };
   if (!given) return undefined;
   const s = await auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${given}` }) });
   if (!s) return undefined;
@@ -306,7 +289,7 @@ async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }
     args: [s.user.id, s.session.activeOrganizationId ?? ''],
   });
   if (!m.rows.length) return undefined;
-  return { org: String(m.rows[0].organizationId), admin: !!adminEmail && s.user.email === adminEmail.toLowerCase() };
+  return { org: String(m.rows[0].organizationId), admin: !!adminEmail && s.user.email === adminEmail.toLowerCase(), user: s.user.email };
 }
 
 export async function handle(req: Request, db: Client, server: Server): Promise<Response> {
@@ -335,6 +318,10 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     out.headers.delete('set-cookie');
     for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
     return out;
+  }
+  if (req.method === 'POST' && path === '/changes') {
+    const sent: unknown = await req.clone().json().catch(() => null);
+    if (typeof sent === 'object' && sent !== null && 'v' in sent) return changesRoute(db, server)(req);
   }
   const who = await signedIn(req, db, server);
   // The same words as before, which builds already on phones look for.
@@ -427,7 +414,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     case 'POST adjust': {
       const { storeId, productId, delta, changeId } = body;
       if (keyOf(storeId) === undefined || keyOf(productId) === undefined) return send({ error: INVALID }, 400);
-      const a = await applyChange(db, { id: changeId ?? crypto.randomUUID(), kind: 'adjust', storeId, productId, delta }, org);
+      const a = await applyOld(db, { id: changeId ?? crypto.randomUUID(), kind: 'adjust', storeId, productId, delta }, org);
       return a.r === 'applied' ? send({ ok: true }) : a.r === 'refused' && a.error === REMOVED ? removed() : send({ error: INVALID }, 400);
     }
     // A batch of outbox changes, applied in order. It stops at a change the device must keep and
@@ -438,7 +425,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (!Array.isArray(changes) || changes.length < 1 || changes.length > 100) return send({ error: INVALID }, 400);
       const results = [];
       for (const c of changes) {
-        const a: Applied = c !== null && typeof c === 'object' ? await applyChange(db, c, org) : { r: 'refused', error: INVALID };
+        const a: Applied = c !== null && typeof c === 'object' ? await applyOld(db, c, org) : { r: 'refused', error: INVALID };
         const id = c?.id;
         if (a.r === 'unknown') {
           results.push({ id, ok: false, retry: true, error: 'This server can’t take that change yet.' });
