@@ -222,6 +222,7 @@ test "add stores and products, delete a product"
   clock data
   expect state newStore == ""
   expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
+  expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485-delete"
   // The same name again, in any case, says so under the field as it's typed, and can't be added.
   type "new-stores" "downtown"
   expect text "add-note-stores" == "“Downtown” is already on the list."
@@ -394,7 +395,7 @@ test "a typed count the server refused offers no Undo, and signing out forgets t
   expect text "sync-label" == "Saved"
 
 test "a server it can't reach is not an empty list"
-  stored code "test-code"
+  stored code "test-admin"
   fail fetch "http://127.0.0.1:8787"
   clock data
   expect tree missing "no-stores"
@@ -547,3 +548,21 @@ test "text typed while an add saves stays in the field"
   clock data
   expect state newProduct == "Decaf"
 
+
+test "only the admin sees a store's Add and Delete"
+  stored code "test-code"
+  clock data
+  expect state role.admin == false
+  expect tree missing "no-stores"
+  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/products" {"name": "Decaf"} as test-code
+  clock +10000
+  clock data
+  tap "tab-stores"
+  clock data
+  expect tree has "stores-1"
+  expect tree missing "new-stores"
+  expect tree missing "stores-1-delete"
+  tap "tab-products"
+  expect tree has "new-products"
+  expect tree has "products-1-delete"

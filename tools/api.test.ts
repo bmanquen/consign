@@ -545,6 +545,7 @@ test('a vendor reaches only its linked stores, never adds or deletes one, and le
   await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
   await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Eggs' }] }, farm);
   expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0 }]);
+  expect([await json('GET', '/me', undefined, farm), await json('GET', '/me'), await json('GET', '/me', undefined, await admin())]).toEqual([{ admin: false }, { admin: false }, { admin: true }]);
   expect((await call('GET', '/stores/2/stock', undefined, farm)).status).toBe(409);
   expect((await call('POST', '/set', { storeId: 2, productId: 'f1', count: 3 }, farm)).status).toBe(409);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 'f1', delta: 3 }, farm)).status).toBe(409);

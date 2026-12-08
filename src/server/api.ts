@@ -395,6 +395,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         return send({ error: 'Clover didn’t answer. If it keeps failing, the store needs to open the approve link again.' }, 502);
       }
     }
+    case 'GET me':
+      return send({ admin: who.admin });
     case 'GET :list':
       return send(await names(db, list === 'stores' ? 'stores' : 'products', old, org));
     // An add from a build already on a phone, which has no ID of its own: the next number.
