@@ -547,3 +547,69 @@ test "text typed while an add saves stays in the field"
   clock data
   expect state newProduct == "Decaf"
 
+
+test "the admin adds a business and a person, who signs in to its stores and adds a suggested one"
+  stored code "test-code"
+  request POST "/stores" {"name": "Downtown"} as test-code
+  request POST "/stores" {"name": "Airport"} as test-code
+  clock data
+  tap "start-upgrade"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-stores"
+  clock data
+  tap "open-admin"
+  clock settle
+  clock data
+  type "new-org" "Farm"
+  tap "add-org"
+  clock data
+  expect state newOrg == ""
+  expect state orgList.orgs.length == 2
+  type "email-Farm" "jo@farm.example"
+  tap "owner-Farm"
+  tap "add-person-Farm"
+  clock data
+  expect state orgList.orgs.0.people.0.email == "jo@farm.example"
+  expect state orgList.orgs.0.people.0.role == "owner"
+  tap "link-Farm-Airport"
+  clock data
+  expect state orgList.orgs.0.stores.0.linked == true
+  tap "tab-stock"
+  clock settle
+  tap "sign-out"
+  clock settle
+  tap "sign-out-confirm"
+  clock data
+  tap "start-reset"
+  type "email" "jo@farm.example"
+  tap "send-code"
+  clock data
+  type "otp" "123456"
+  type "new-password" "a farm password"
+  tap "set-password"
+  clock data
+  clock settle
+  expect state role.admin == false
+  expect state products.items.length == 0
+  expect state stores.items.length == 1
+  expect text "store-name" == "Airport"
+  tap "tab-stores"
+  clock data
+  expect tree missing "open-admin"
+  type "new-stores" "dow"
+  clock +200
+  type "new-stores" "down"
+  clock +200
+  clock data
+  expect tree missing "suggest-Downtown"
+  clock +100
+  clock data
+  tap "suggest-Downtown"
+  clock data
+  clock +10000
+  clock data
+  expect state stores.items.length == 2
