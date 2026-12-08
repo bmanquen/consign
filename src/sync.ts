@@ -2,7 +2,6 @@ import { defineChange, defineQuery, on, refuse, type AdapterTx } from 'exact-syn
 import { z } from 'zod';
 
 export const MAX_COUNT = 1_000_000;
-// The vendor that owned everything before sign-in, and the organization the old team code signs in as.
 export const OFF_BY_ONE = 'offbyone';
 export const TEAM = 'team';
 export const REMOVED = 'That product or store was removed. The list is up to date now.';
@@ -14,7 +13,6 @@ const ItemSchema = z.object({ id: z.string(), name: z.string(), out: int, low: i
 const LineSchema = z.object({ id: z.string(), name: z.string(), count: int });
 export type Item = z.output<typeof ItemSchema>;
 export type Line = z.output<typeof LineSchema>;
-// A change's ID, and a store's or product's: a UUID a phone made, or a number from before (as text).
 const Key = z.string().regex(/^[\w-]{1,64}$/);
 export const isKey = (k: unknown): k is string => Key.safeParse(k).success;
 
@@ -37,10 +35,7 @@ async function orgOf(tx: AdapterTx, user: string) {
   return row.org;
 }
 
-// A product belongs to the signed-in organization (`org`): another organization's products are never
-// found, so changing one is refused as removed. Stores are shared for now (issue #21).
 export async function applyAdjust(tx: AdapterTx, org: string, id: string, c: { storeId: string; productId: string; delta: number }) {
-  // The count and its history row change together, and only if this ID was never applied.
   if (await tx.get('SELECT 1 FROM stock_changes WHERE id = ?', [id])) return;
   const both = await tx.get('SELECT EXISTS (SELECT 1 FROM stores WHERE id = ?1) AND EXISTS (SELECT 1 FROM products WHERE id = ?2 AND org_id = ?3) AS ok', [c.storeId, c.productId, org]);
   if (Number(both?.ok) !== 1) throw refuse(REMOVED);
@@ -51,14 +46,9 @@ export async function applyAdjust(tx: AdapterTx, org: string, id: string, c: { s
 export async function applyAdd(tx: AdapterTx, org: string, c: { list: 'products' | 'stores'; id: string; name: string }) {
   const name = c.name.trim();
   if (!name || name.length > 100) throw refuse('Enter a name of up to 100 characters.');
-  // shortcut: SQLite's lower() folds A–Z only, so "Café" and "CAFÉ" both get in; fine for store and product names.
-  // shortcut: a resend after the item was deleted adds it again; keep added IDs if that ever happens.
-  // A product's name is taken only within its organization: two farms can both sell "Eggs".
   const own = c.list === 'products' ? ' AND org_id = ?3' : '';
   const args = c.list === 'products' ? [c.id, name, org] : [c.id, name];
-  // Named as it's stored ("Downtown"), not as typed ("downtown"), so people see which row matches.
   const same = await tx.get(`SELECT id, name FROM ${c.list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}) ORDER BY id = ?1 DESC LIMIT 1`, args);
-  // A resend of this add, not another row that happens to have its ID.
   if (same && String(same.id) === c.id) {
     if (String(same.name).toLowerCase() !== name.toLowerCase()) throw refuse(INVALID);
     return;

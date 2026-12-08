@@ -133,8 +133,6 @@ const withWaitingTotals = async (sync: Sync, line: Waiting[], items: Item[]) =>
     }),
   );
 
-// With a list already kept, a weak signal gives up after 3 s and the kept list shows, marked offline,
-// instead of the screen waiting 10 s. With nothing kept yet (first launch), the server must answer.
 async function names(code: string, email: string, list: List, storage: Storage): Promise<Result<'loadStores'>> {
   if (code === '') return { code, denied: false, items: [], offline: false };
   return stored(namesKept(code, email, list, storage), async () => {
@@ -155,8 +153,6 @@ async function namesKept(code: string, email: string, list: List, storage: Stora
   return { code, denied: false, items: list === 'stores' ? await withWaitingTotals(sync, await mine(sync, email), items) : items, offline: net.offline };
 }
 
-// +/− and typed counts whose write hasn't answered yet: app.contract shows them through `overlay`, so a
-// stock answer waits for them, or it would count them twice.
 const writing = new Set<Promise<unknown>>();
 const tracked = <T>(work: Promise<T>) => {
   writing.add(work);
@@ -164,8 +160,6 @@ const tracked = <T>(work: Promise<T>) => {
   return work;
 };
 
-// Saved on the device first, then sent; a change with no connection is kept and sent later. A refusal of
-// this change is its reply; a refusal of another one sent with it shows once, through the stock list.
 async function save(storage: Storage, code: string, email: string, change: Change, online: () => Promise<{ ok: boolean; error: string }>, id?: string) {
   await ready(storage, code, email);
   const { sync } = open(storage, code, email);
@@ -187,7 +181,6 @@ const post = (code: string, path: string, body: unknown) => write(code, path, { 
 async function stockKept(code: string, email: string, store: string, storage: Storage): Promise<Result<'loadStock'>> {
   await ready(storage, code, email);
   const { sync, net } = open(storage, code, email);
-  // A change the server refused, while sending here or in the background, is dropped; this answer says why, once.
   const dropped = refusal(await send(sync)) || (await takeRefusal(sync));
   net.timeout = (await sync.view(stock, { storeId: store })) === undefined ? 10000 : 3000;
   await sync.load(stock, { storeId: store }).catch((e) => {
@@ -221,8 +214,6 @@ async function authPost(path: string, body: unknown, code = ''): Promise<{ ok: b
     return { ok: false, error: 'Can’t reach the server. Check your connection and try again.' };
   }
 }
-// Signs in with a password. Waiting changes are each person's own, so the ones this device made under
-// the old team code go out under it first: after this sign-in nobody here signs in with it again.
 async function session(storage: Storage, email: string, password: string, old: string, oldEmail: string) {
   if (old !== '' && userOf(oldEmail) !== email) {
     await ready(storage, old, oldEmail);
@@ -270,7 +261,6 @@ const sources: Sources = {
   // A +/−, or a typed count as its difference from the count shown (app.contract's saveCount), so taps
   // and counts from several phones add up instead of overwriting each other.
   adjustStock: ([code, email, storeId, productId, delta], _kept, storage) => tracked(save(storage, code, email, adjust({ storeId, productId, delta }), () => post(code, '/adjust', { storeId, productId, delta }))),
-  // The new store or product's ID is a UUID made here, which the server keeps: the change's own ID.
   addName: async ([code, email, list, name], _kept, storage) => {
     if (!isList(list)) return { ok: false, error: 'Invalid list.' };
     const id = crypto.randomUUID();

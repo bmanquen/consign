@@ -209,7 +209,6 @@ component App
   // Digits only, as the code is: a pasted "123 456" or "Code: 123456" still works.
   action editOtp(v: string)
     draftOtp = v.split("").filter(c => "0123456789".includes(c)).join("")
-  // `code` and `email` go along so app.ts sends this device's waiting changes under the old team code first.
   action signIn
     if typedEmail.includes("@") and draftPassword != "" and not pending(verified)
       send verified = signIn(typedEmail, draftPassword, code, email)

@@ -50,10 +50,6 @@ type List = 'products' | 'stores';
 const keyOf = (v: unknown) => (isId(v) ? String(v) : isKey(v) ? v : undefined);
 
 type Applied = { r: 'applied' } | { r: 'refused'; error: string } | { r: 'unknown' };
-// One change from a build from before exact-sync (its outbox's POST /changes, or POST /adjust): applied at most
-// once by its ID, with the same rules as exact-sync's kinds (src/sync.ts), so an ID that already came one way
-// is never applied again the other. `refused`: the device drops it and says why; `unknown`: a kind this server
-// doesn't handle, which the device keeps and resends.
 async function applyOld(db: Client, c: Record<string, unknown>, org: string): Promise<Applied> {
   if (!isKey(c.id)) return { r: 'refused', error: INVALID };
   const { id } = c;
