@@ -88,7 +88,7 @@ test('a queued change sent twice counts once and is kept in the history', async 
   const history = (await db.execute('SELECT id, delta FROM stock_changes ORDER BY id')).rows.map((r) => [r.id, r.delta]);
   expect(history).toEqual([['phone-a-1', 2], ['phone-b-1', -5]]);
   // A new change for a removed store is refused, so the device can drop it; a bad ID never gets in.
-  await call('DELETE', '/stores/1');
+  await call('DELETE', '/stores/1', undefined, await admin());
   expect((await call('POST', '/adjust', { ...change, changeId: 'phone-a-2' })).status).toBe(409);
   expect((await call('POST', '/adjust', { ...change, changeId: 'no spaces' })).status).toBe(400);
   expect((await db.execute('SELECT count(*) AS n FROM stock_changes')).rows[0].n).toBe(2);
@@ -254,17 +254,17 @@ test('a store owner approves read-only Square access, and only their own browser
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
   const links = await connectLinks();
-  expect(new URL(links.square).pathname).toBe('/api/square/connect');
+  expect(links.square.startsWith('/square/connect?link=')).toBe(true);
   expect((await get('/square/connect')).status).toBe(400);
-  expect((await get(`/square/connect?link=${encodeURIComponent(new URL(links.square).searchParams.get('link')!.replace(/^[^.]+/, 'other'))}`)).status).toBe(400);
-  const start = await get(new URL(links.square).pathname.slice(4) + new URL(links.square).search);
+  expect((await get(links.square.replace('link=1', 'link=other'))).status).toBe(400);
+  const start = await get(links.square);
   expect(start.status).toBe(302);
   const to = new URL(start.headers.get('location')!);
   expect(to.origin + to.pathname).toBe('https://connect.squareup.com/oauth2/authorize');
   expect(to.searchParams.get('scope')!.split(' ').every((s) => s.endsWith('_READ'))).toBe(true);
   expect(to.searchParams.has('session')).toBe(false);
   const state = to.searchParams.get('state')!;
-  const cookie = start.headers.get('set-cookie')!.split(';')[0];
+  const cookie = start.headers.get('set-cookie')?.split(';')[0] ?? '';
   expect(cookie.startsWith(`square_state=${state}.`)).toBe(true);
 
   const sent: unknown[] = [];
@@ -299,12 +299,12 @@ test('a store owner approves read-only Clover access, and only their own browser
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
   const links = await connectLinks();
   expect((await get('/clover/connect')).status).toBe(400);
-  const start = await get(new URL(links.clover).pathname.slice(4) + new URL(links.clover).search);
+  const start = await get(links.clover);
   expect(start.status).toBe(302);
   const to = new URL(start.headers.get('location')!);
   expect(to.origin + to.pathname).toBe('https://www.clover.com/oauth/v2/authorize');
   const state = to.searchParams.get('state')!;
-  const cookie = start.headers.get('set-cookie')!.split(';')[0];
+  const cookie = start.headers.get('set-cookie')?.split(';')[0] ?? '';
   expect(cookie.startsWith(`clover_state=${state}.`)).toBe(true);
 
   const sent: string[] = [];
@@ -562,9 +562,8 @@ test('a vendor reaches only its linked stores, never adds or deletes one, and le
     { id: 1, name: 'Co-op', out: 1, low: 0 },
     { id: 2, name: 'Uptown', out: 0, low: 0 },
   ]);
-  expect((await call('DELETE', '/stores/2')).status).toBe(200);
-  expect((await json('GET', '/stores?ids=text', undefined, await admin())).map((s: { id: string }) => s.id)).toEqual(['1']);
-  expect((await db.execute("SELECT count FROM stock WHERE store_id = '2'")).rows.map((r) => r.count)).toEqual([4]);
+  expect((await call('DELETE', '/stores/2')).status).toBe(403);
+  expect((await json('GET', '/stores?ids=text', undefined, await admin())).map((s: { id: string }) => s.id)).toEqual(['1', '2']);
   await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
   expect((await call('DELETE', '/stores/1', undefined, await admin())).status).toBe(200);
   expect((await db.execute("SELECT count(*) AS n FROM org_stores WHERE store_id = '1'")).rows[0].n).toBe(0);
@@ -577,7 +576,7 @@ test('Off By One is linked to every store once, so a store it leaves stays left'
   await db.batch([...SCHEMA, "INSERT INTO stores VALUES ('1', 'Co-op'), ('2', 'Uptown')"], 'write');
   await migrateAccounts(db, server.auth, server.adminEmail);
   expect((await json('GET', '/stores')).map((s: { id: number }) => s.id)).toEqual([1, 2]);
-  await call('DELETE', '/stores/2');
+  await db.execute("DELETE FROM org_stores WHERE store_id = '2'");
   await migrateAccounts(db, server.auth, server.adminEmail);
   expect((await json('GET', '/stores')).map((s: { id: number }) => s.id)).toEqual([1]);
 });

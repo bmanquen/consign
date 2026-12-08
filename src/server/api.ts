@@ -323,10 +323,10 @@ export type Server = {
 
 // Who sent a request: a session token from email sign-in, or the old team code. Both arrive as
 // `Authorization: Bearer …`. A session acts for one organization the person belongs to.
-type Who = { org: string; admin: boolean };
+type Who = { org: string; admin: boolean; shared: boolean };
 async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }: Server): Promise<Who | undefined> {
   const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
-  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false };
+  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false, shared: true };
   if (!given) return undefined;
   const s = await auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${given}` }) });
   if (!s) return undefined;
@@ -337,7 +337,7 @@ async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }
     args: [s.user.id, s.session.activeOrganizationId ?? ''],
   });
   if (!m.rows.length) return undefined;
-  return { org: String(m.rows[0].organizationId), admin: !!adminEmail && s.user.email === adminEmail.toLowerCase() };
+  return { org: String(m.rows[0].organizationId), shared: false, admin: !!adminEmail && s.user.email === adminEmail.toLowerCase() };
 }
 
 export async function handle(req: Request, db: Client, server: Server): Promise<Response> {
@@ -427,9 +427,11 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     }
     // Deleting a product or store deletes its stock counts too. A product only in the signed-in organization;
     // a store only by the admin. A vendor's delete of a store only leaves it: the link goes, its counts stay.
+    // The old team code is shared, so it removes neither.
     case 'DELETE :list/:id': {
       if (!isKey(id)) return send({ error: INVALID }, 400);
       if (list === 'products' && !(await db.execute({ sql: 'SELECT 1 FROM products WHERE id = ? AND org_id = ?', args: [id, org] })).rows.length) return send({ ok: true });
+      if (list === 'stores' && who.shared) return send({ error: 'Sign in with your email to remove a store.' }, 403);
       if (list === 'stores' && !who.admin) {
         await db.execute({ sql: 'DELETE FROM org_stores WHERE org_id = ? AND store_id = ?', args: [org, id] });
         return send({ ok: true });
@@ -451,8 +453,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (!who.admin) return send({ error: 'Only the admin can connect a store’s register.' }, 403);
       if (!(await db.execute({ sql: 'SELECT 1 FROM stores WHERE id = ?', args: [id] })).rows.length) return removed();
       const link = encodeURIComponent(makeLink(signing, id));
-      const base = `${url.origin}${url.pathname.startsWith('/api/') ? '/api' : ''}`;
-      return send({ clover: `${base}/clover/connect?link=${link}`, square: `${base}/square/connect?link=${link}` });
+      return send({ clover: `/clover/connect?link=${link}`, square: `/square/connect?link=${link}` });
     }
     // Every product with its count at one store; a product with no stock row counts 0.
     case 'GET :list/:id/stock': {
