@@ -19,8 +19,7 @@ const REMOVED = 'That product or store was removed. The list is up to date now.'
 const removed = () => send({ error: REMOVED }, 409);
 // The store and the product, both the signed-in organization's (its ID at ?<org>).
 const bothExist = (org: number) => `EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?1 AND org_id = ?${org}) AND EXISTS (SELECT 1 FROM products WHERE id = ?2 AND org_id = ?${org})`;
-const LINK_ADDED = 'INSERT INTO org_stores SELECT ?1, id FROM stores WHERE changes() = 1 AND lower(name) = lower(?2)';
-const ADMIN_ADDS = 'Only the admin can add a store.';
+const LINK_NAMED = 'INSERT OR IGNORE INTO org_stores SELECT ?1, id FROM stores WHERE lower(name) = lower(?2)';
 
 // Builds already on phones read row IDs as numbers and refuse a list with any other, so a list they
 // ask for (no `?ids=text`) leaves out the stores and products added by UUID, until they update.
@@ -60,18 +59,18 @@ type Applied = { r: 'applied' } | { r: 'refused'; error: string } | { r: 'unknow
 // this server doesn't handle yet (a newer app), which the device keeps and resends.
 // - adjust: adds its delta (a typed count is sent as one too: the typed number less the one shown).
 // - add: a new store or product, whose ID is the change's (a UUID the device made); a name already on
-//   the list, in any case, is refused.
+//   the list, in any case, is refused. A store's name is shared by every business, so adding one another
+//   business added links it to this one too, and the refusal says it's on the list now.
 // A product belongs to the signed-in organization (`org`), and a count reaches only the stores linked to
 // it: another organization's products, and unlinked stores, are never found, so changing one is refused as
-// removed. Only the admin adds a store, which is then linked to the admin's organization.
-async function applyChange(db: Client, c: Record<string, unknown>, { org, admin }: Who): Promise<Applied> {
+// removed.
+async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who): Promise<Applied> {
   if (!isKey(c.id)) return { r: 'refused', error: INVALID };
   const { id } = c;
   if (c.kind === 'add') {
     const { list } = c;
     const name = typeof c.name === 'string' ? c.name.trim() : '';
     if ((list !== 'products' && list !== 'stores') || !name || name.length > 100) return { r: 'refused', error: 'Enter a name of up to 100 characters.' };
-    if (list === 'stores' && !admin) return { r: 'refused', error: ADMIN_ADDS };
     // One statement, so two people adding the same name at once can't both get in.
     // shortcut: SQLite's lower() folds A–Z only, so "Café" and "CAFÉ" both get in; fine for store and product names.
     // shortcut: a resend after the item was deleted adds it again; keep added IDs if that ever happens.
@@ -80,7 +79,7 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org, admin 
     const [res] = await db.batch(
       [
         { sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`, args },
-        ...(list === 'stores' ? [{ sql: LINK_ADDED, args: [org, name] }] : []),
+        ...(list === 'stores' ? [{ sql: LINK_NAMED, args: [org, name] }] : []),
       ],
       'write',
     );
@@ -323,10 +322,10 @@ export type Server = {
 
 // Who sent a request: a session token from email sign-in, or the old team code. Both arrive as
 // `Authorization: Bearer …`. A session acts for one organization the person belongs to.
-type Who = { org: string; admin: boolean; shared: boolean };
+type Who = { org: string; admin: boolean };
 async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }: Server): Promise<Who | undefined> {
   const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
-  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false, shared: true };
+  if (teamCode && timingSafeEqual(sha(given), sha(teamCode))) return { org: OFF_BY_ONE, admin: false };
   if (!given) return undefined;
   const s = await auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${given}` }) });
   if (!s) return undefined;
@@ -337,7 +336,7 @@ async function signedIn(req: Request, db: Client, { auth, teamCode, adminEmail }
     args: [s.user.id, s.session.activeOrganizationId ?? ''],
   });
   if (!m.rows.length) return undefined;
-  return { org: String(m.rows[0].organizationId), shared: false, admin: !!adminEmail && s.user.email === adminEmail.toLowerCase() };
+  return { org: String(m.rows[0].organizationId), admin: !!adminEmail && s.user.email === adminEmail.toLowerCase() };
 }
 
 export async function handle(req: Request, db: Client, server: Server): Promise<Response> {
@@ -395,8 +394,6 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         return send({ error: 'Clover didn’t answer. If it keeps failing, the store needs to open the approve link again.' }, 502);
       }
     }
-    case 'GET me':
-      return send({ admin: who.admin });
     case 'GET :list':
       return send(await names(db, list === 'stores' ? 'stores' : 'products', old, org));
     // An add from a build already on a phone, which has no ID of its own: the next number.
@@ -405,7 +402,6 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     case 'POST :list': {
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       if (!name || name.length > 100) return send({ error: 'Enter a name of up to 100 characters.' }, 400);
-      if (list === 'stores' && !who.admin) return send({ error: ADMIN_ADDS }, 403);
       const own = list === 'products' ? ' AND org_id = ?3' : '';
       const [res] = await db.batch(
         [
@@ -417,7 +413,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
                   WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE lower(name) = lower(?1)${own})`,
             args: own ? [name, list, org] : [name, list],
           },
-          ...(list === 'stores' ? [{ sql: LINK_ADDED, args: [org, name] }] : []),
+          ...(list === 'stores' ? [{ sql: LINK_NAMED, args: [org, name] }] : []),
         ],
         'write',
       );
@@ -427,24 +423,20 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       }
       return send({ ok: true }, 201);
     }
-    // Deleting a product or store deletes its stock counts too. A product only in the signed-in organization;
-    // a store only by the admin. A vendor's delete of a store only leaves it: the link goes, its counts stay.
-    // The old team code is shared, so it removes neither.
+    // Deleting a product deletes its stock counts too; only the signed-in organization's own.
+    // Deleting a store takes it off the signed-in organization's list. Once no business has it, the store
+    // and its counts go.
     case 'DELETE :list/:id': {
       if (!isKey(id)) return send({ error: INVALID }, 400);
       if (list === 'products' && !(await db.execute({ sql: 'SELECT 1 FROM products WHERE id = ? AND org_id = ?', args: [id, org] })).rows.length) return send({ ok: true });
-      if (list === 'stores' && who.shared) return send({ error: 'Sign in with your email to remove a store.' }, 403);
-      if (list === 'stores' && !who.admin) {
-        await db.execute({ sql: 'DELETE FROM org_stores WHERE org_id = ? AND store_id = ?', args: [org, id] });
-        return send({ ok: true });
-      }
+      const gone = list === 'stores' ? ' AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?2)' : '';
       await db.batch(
         [
-          { sql: `DELETE FROM ${list} WHERE id = ?`, args: [id] },
+          ...(list === 'stores' ? [{ sql: 'DELETE FROM org_stores WHERE org_id = ?1 AND store_id = ?2', args: [org, id] }] : []),
+          { sql: `DELETE FROM ${list} WHERE id = ?2${gone}`, args: [org, id] },
           // Keeps the highest number deleted, so an old build's add never takes it again.
-          { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },
-          { sql: `DELETE FROM stock WHERE ${list === 'stores' ? 'store_id' : 'product_id'} = ?`, args: [id] },
-          ...(list === 'stores' ? [{ sql: 'DELETE FROM org_stores WHERE store_id = ?', args: [id] }] : []),
+          { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?2) ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },
+          { sql: `DELETE FROM stock WHERE ${list === 'stores' ? 'store_id' : 'product_id'} = ?1 AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1)`, args: [id] },
         ],
         'write',
       );

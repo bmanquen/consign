@@ -56,9 +56,6 @@ shape Stock
   dropped: string
 
 // Which host draws the app: the store picker is a dropdown on the web and a sheet on phones.
-shape Role
-  admin: bool
-
 shape Host
   web: bool
 
@@ -125,7 +122,6 @@ component App
   state undoCount = 0
   resource media = exactViewport() as shape Media
   resource host = whichHost() as shape Host else empty()
-  resource role = loadRole(code) as shape Role else empty()
   resource page = exactPage() as shape Page
   derive android = page.platform == "android"
   resource stores = loadStores(code) as shape Names else empty()
@@ -193,7 +189,6 @@ component App
     after(4000, dismissUndo)
 
   action pull
-    refresh role
     refresh stores
     refresh products
     refresh stock
@@ -437,10 +432,9 @@ component App
                         // A failed first load is not an empty list: the notice says why nothing shows.
                         if not pending(stores) and not failed(stores)
                           // An empty screen says what to do and offers it, in the list's place (Exact's EmptyState).
-                          EmptyState(symbol="symbol:icon.storefront", title="No Stores Yet", message=(role.admin ? "Add a store to start counting its stock." : "Stores you sell at show up here once the admin adds you."))
-                            if role.admin
-                              button press=tab("stores") testId="no-stores"
-                                text "Add a Store"
+                          EmptyState(symbol="symbol:icon.storefront", title="No Stores Yet", message="Add a store to start counting its stock.")
+                            button press=tab("stores") testId="no-stores"
+                              text "Add a Store"
                       else
                         // exact-accept lower-list-beside-fixed
                         column padding="4px 16px 16px" gap="12px" background-color="surface" border-bottom="1px solid" border-bottom-color="line"
@@ -502,41 +496,35 @@ component App
                               text "Undo" color="toast.action" font-weight=700 font-size="0.875em"
                     else
                       // Products and Stores are React Native's NameList: one add row, then a row per name.
-                      if t.name == "products" or role.admin
-                        row align-items="center" padding="12px 16px" border-bottom="1px solid" border-bottom-color="line.list"
-                          input value=(t.name == "products" ? newProduct : newStore) input=editNew(t.name) submit=addNew(t.name) maxlength=100
-                            placeholder=(t.name == "products" ? "New product, e.g. Oat milk 1L" : "New store location")
-                            aria-label=(t.name == "products" ? "New product" : "New store") testId=`new-${t.name}` flex=1 min-width=0
-                            aria-invalid=((t.name == "products" ? productNote : storeNote) != "")
-                            appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
-                            ::placeholder
-                              color="ink.muted"
-                          button press=addNew(t.name) disabled=((t.name == "products" ? dupProduct : dupStore) != "") testId=`add-${t.name}` appearance="none" min-height="44px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press margin-left="8px" padding="10px 16px"
-                            border="none" border-radius="6px" background-color="brand" opacity=((t.name == "products" ? dupProduct : dupStore) != "" ? 0.5 : 1)
-                            text "Add" font-size="0.875rem" font-weight=600 color="ink.on-brand"
-                        if (t.name == "products" ? productNote : storeNote) != ""
-                          text (t.name == "products" ? productNote : storeNote) role="status" testId=`add-note-${t.name}`
-                            font-size="0.875rem" color="out.ink" padding="8px 16px" border-bottom="1px solid" border-bottom-color="line.list"
+                      row align-items="center" padding="12px 16px" border-bottom="1px solid" border-bottom-color="line.list"
+                        input value=(t.name == "products" ? newProduct : newStore) input=editNew(t.name) submit=addNew(t.name) maxlength=100
+                          placeholder=(t.name == "products" ? "New product, e.g. Oat milk 1L" : "New store location")
+                          aria-label=(t.name == "products" ? "New product" : "New store") testId=`new-${t.name}` flex=1 min-width=0
+                          aria-invalid=((t.name == "products" ? productNote : storeNote) != "")
+                          appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                          ::placeholder
+                            color="ink.muted"
+                        button press=addNew(t.name) disabled=((t.name == "products" ? dupProduct : dupStore) != "") testId=`add-${t.name}` appearance="none" min-height="44px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press margin-left="8px" padding="10px 16px"
+                          border="none" border-radius="6px" background-color="brand" opacity=((t.name == "products" ? dupProduct : dupStore) != "" ? 0.5 : 1)
+                          text "Add" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+                      if (t.name == "products" ? productNote : storeNote) != ""
+                        text (t.name == "products" ? productNote : storeNote) role="status" testId=`add-note-${t.name}`
+                          font-size="0.875rem" color="out.ink" padding="8px 16px" border-bottom="1px solid" border-bottom-color="line.list"
                       if host.web
                         scroll flex=1 min-height=0
                           for it in (t.name == "products" ? products.items : stores.items) key=it.id
                             row testId=`${t.name}-${it.id}` align-items="center" flex-wrap="wrap" column-gap="8px" padding="12px 16px" border-bottom="1px solid" border-bottom-color="line.list"
                               text it.name font-size="1rem" color="ink" flex="1 1 8rem" min-width=0 overflow-wrap="break-word"
-                              if t.name == "products" or role.admin
-                                button press=askRemove(t.name, it.id, it.name) aria-label=`Delete ${it.name}` testId=`${t.name}-${it.id}-delete`
-                                  appearance="none" -exact-hover-effect="highlight" class=Press margin-left="auto" border="none" background-color="transparent" padding=0
-                                  text "Delete" font-size="0.875rem" color="ink.delete"
+                              button press=askRemove(t.name, it.id, it.name) aria-label=`Delete ${it.name}` testId=`${t.name}-${it.id}-delete`
+                                appearance="none" -exact-hover-effect="highlight" class=Press margin-left="auto" border="none" background-color="transparent" padding=0
+                                text "Delete" font-size="0.875rem" color="ink.delete"
                       else
                         // On a phone, a row swipes left to Delete, as in Mail; it still asks before it deletes.
                         list appearance="auto" listStyle="plain" flex=1 min-height=0
                           section
                             for it in (t.name == "products" ? products.items : stores.items) key=it.id
-                              if t.name == "products" or role.admin
-                                row delete=askRemove(t.name, it.id, it.name) testId=`${t.name}-${it.id}`
-                                  text it.name overflow-wrap="break-word"
-                              else
-                                row testId=`${t.name}-${it.id}`
-                                  text it.name overflow-wrap="break-word"
+                              row delete=askRemove(t.name, it.id, it.name) testId=`${t.name}-${it.id}`
+                                text it.name overflow-wrap="break-word"
                       // Under the stores, out of the way: rarely used, but Apple requires it in the app.
                       if t.name == "stores" and email != ""
                         row padding="12px 16px" border-top="1px solid" border-top-color="line.list"

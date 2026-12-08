@@ -1,6 +1,6 @@
 // `test` and `verify` start server.ts on an empty scratch database for each test (never Turso), where
-// admin@example.com belongs to Off By One with the password `test-password` and the session `test-admin`,
-// every emailed code is 123456, and the old team code is `test-code`.
+// admin@example.com belongs to Off By One with the password `test-password`, every emailed code is 123456,
+// and the old team code is `test-code`.
 test "a password signs in; a wrong one is refused; sign-out asks first"
   type "email" "admin@example.com"
   type "password" "wrong-password"
@@ -108,7 +108,7 @@ test "a saved sign-in the server no longer accepts asks again"
 
 test "a phone on the old team code keeps its waiting taps when it signs in with email"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   clock +10000
   clock data
@@ -139,8 +139,8 @@ test "a phone on the old team code keeps its waiting taps when it signs in with 
 
 test "count stock, see what needs restocking, type a count and undo it"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
-  request POST "/stores" {"name": "Airport"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
+  request POST "/stores" {"name": "Airport"} as test-code
   request POST "/products" {"name": "House Blend"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   clock +10000
@@ -194,8 +194,8 @@ test "count stock, see what needs restocking, type a count and undo it"
 
 test "the store sheet searches and remembers the pick"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
-  request POST "/stores" {"name": "Airport"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
+  request POST "/stores" {"name": "Airport"} as test-code
   request POST "/products" {"name": "House Blend"} as test-code
   clock +10000
   clock data
@@ -214,7 +214,7 @@ test "the store sheet searches and remembers the pick"
 
 // A store or product added here keeps the ID this device gave it (crypto.randomUUID, seeded in a test drive).
 test "add stores and products, delete a product"
-  stored code "test-admin"
+  stored code "test-code"
   clock data
   tap "tab-stores"
   type "new-stores" "Downtown"
@@ -222,7 +222,6 @@ test "add stores and products, delete a product"
   clock data
   expect state newStore == ""
   expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
-  expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485-delete"
   // The same name again, in any case, says so under the field as it's typed, and can't be added.
   type "new-stores" "downtown"
   expect text "add-note-stores" == "“Downtown” is already on the list."
@@ -253,8 +252,8 @@ test "add stores and products, delete a product"
 
 // The test drive's crypto.randomUUID is seeded, so the IDs this device gives the product and the store are the same every run.
 test "a store and a product added offline take taps and a typed count, and reach the server once"
-  stored code "test-admin"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  stored code "test-code"
+  request POST "/stores" {"name": "Downtown"} as test-code
   clock +10000
   clock data
   clock settle
@@ -310,7 +309,7 @@ test "a store and a product added offline take taps and a typed count, and reach
 
 test "waiting changes go out as soon as the connection comes back"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   clock +10000
   clock data
@@ -338,7 +337,7 @@ test "waiting changes go out as soon as the connection comes back"
 
 test "a name someone else added while this device was offline is refused and says why"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   clock +10000
   clock data
   clock settle
@@ -368,7 +367,7 @@ test "a name someone else added while this device was offline is refused and say
 
 test "a typed count the server refused offers no Undo, and signing out forgets the failure"
   stored code "test-code"
-  request POST "/stores" {"name": "Airport"} as test-admin
+  request POST "/stores" {"name": "Airport"} as test-code
   request POST "/products" {"name": "House Blend"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   request POST "/set" {"storeId": 1, "productId": 2, "count": 12} as test-code
@@ -395,7 +394,7 @@ test "a typed count the server refused offers no Undo, and signing out forgets t
   expect text "sync-label" == "Saved"
 
 test "a server it can't reach is not an empty list"
-  stored code "test-admin"
+  stored code "test-code"
   fail fetch "http://127.0.0.1:8787"
   clock data
   expect tree missing "no-stores"
@@ -409,7 +408,7 @@ test "a server it can't reach is not an empty list"
 
 test "+/− taps with no connection survive a restart and reach the server once"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   clock +10000
   clock data
@@ -443,7 +442,7 @@ test "+/− taps with no connection survive a restart and reach the server once"
 
 test "offline taps count in the store's totals; signing out warns and forgets them"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   request POST "/set" {"storeId": 1, "productId": 1, "count": 5} as test-code
   clock +10000
@@ -475,7 +474,7 @@ test "offline taps count in the store's totals; signing out warns and forgets th
 
 test "a tap for a product removed elsewhere is dropped and says why once"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   request POST "/products" {"name": "House Blend"} as test-code
   clock +10000
@@ -497,7 +496,7 @@ test "a tap for a product removed elsewhere is dropped and says why once"
 
 test "a slow server shows the device's copy after 3 seconds"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   clock +10000
   clock data
@@ -513,7 +512,7 @@ test "a slow server shows the device's copy after 3 seconds"
 
 test "an old failed delete doesn't say Not saved once later saves work"
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-admin
+  request POST "/stores" {"name": "Downtown"} as test-code
   request POST "/products" {"name": "House Blend"} as test-code
   request POST "/products" {"name": "Decaf"} as test-code
   clock +10000
@@ -548,21 +547,3 @@ test "text typed while an add saves stays in the field"
   clock data
   expect state newProduct == "Decaf"
 
-
-test "only the admin sees a store's Add and Delete"
-  stored code "test-code"
-  clock data
-  expect state role.admin == false
-  expect tree missing "no-stores"
-  request POST "/stores" {"name": "Downtown"} as test-admin
-  request POST "/products" {"name": "Decaf"} as test-code
-  clock +10000
-  clock data
-  tap "tab-stores"
-  clock data
-  expect tree has "stores-1"
-  expect tree missing "new-stores"
-  expect tree missing "stores-1-delete"
-  tap "tab-products"
-  expect tree has "new-products"
-  expect tree has "products-1-delete"

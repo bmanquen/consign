@@ -286,14 +286,6 @@ const sources: Sources = {
     const reply = await authPost('/auth/email-otp/reset-password', { email, otp, password });
     return reply.ok ? session(storage, email, password, old) : { ...reply, token: '' };
   },
-  loadRole: async ([code]) => {
-    if (code === '') return { admin: false };
-    const res = await request(code, '/me');
-    if (res.status === 401) return { admin: false };
-    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
-    const body: unknown = await res.json();
-    return { admin: field(body, 'admin') === true };
-  },
   loadStores: ([code], _kept, storage) => names(code, 'stores', storage),
   loadProducts: ([code], _kept, storage) => names(code, 'products', storage),
   // The device's copy of this store's counts, with its waiting changes on top: sent first, so a reply

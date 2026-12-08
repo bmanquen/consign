@@ -534,7 +534,7 @@ test('a vendor sees and changes only its own products, and the old team code is 
   expect((await call('GET', '/products', undefined, farm)).status).toBe(401);
 });
 
-test('a vendor reaches only its linked stores, never adds or deletes one, and leaving one keeps its counts', async () => {
+test('a vendor reaches only its own stores; adding or deleting one changes only its own list', async () => {
   await addStore('Co-op');
   await addStore('Uptown');
   await call('POST', '/products', { name: 'Decaf' });
@@ -542,33 +542,32 @@ test('a vendor reaches only its linked stores, never adds or deletes one, and le
   await addVendor('farm', 'farm@example.com');
   await setPassword('farm@example.com');
   const farm = await signIn('farm@example.com');
+  const ids = async (code?: string) => (await json('GET', '/stores?ids=text', undefined, code)).map((s: { id: string }) => s.id);
   await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
   await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Eggs' }] }, farm);
   expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0 }]);
-  expect([await json('GET', '/me', undefined, farm), await json('GET', '/me'), await json('GET', '/me', undefined, await admin())]).toEqual([{ admin: false }, { admin: false }, { admin: true }]);
   expect((await call('GET', '/stores/2/stock', undefined, farm)).status).toBe(409);
   expect((await call('POST', '/set', { storeId: 2, productId: 'f1', count: 3 }, farm)).status).toBe(409);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 'f1', delta: 3 }, farm)).status).toBe(409);
   expect((await json('POST', '/changes', { changes: [{ id: 'f2', kind: 'adjust', storeId: '2', productId: 'f1', delta: 3 }] }, farm)).results[0].ok).toBe(false);
-  expect((await call('POST', '/stores', { name: 'Farm stand' }, farm)).status).toBe(403);
-  expect((await call('POST', '/stores', { name: 'Farm stand' })).status).toBe(403);
-  expect((await json('POST', '/changes', { changes: [{ id: 's1', kind: 'add', list: 'stores', name: 'Farm stand' }] }, farm)).results).toEqual([
-    { id: 's1', ok: false, error: 'Only the admin can add a store.' },
+  expect((await json('POST', '/changes', { changes: [{ id: 's1', kind: 'add', list: 'stores', name: 'Farm stand' }, { id: 's2', kind: 'add', list: 'stores', name: 'uptown' }] }, farm)).results).toEqual([
+    { id: 's1', ok: true },
+    { id: 's2', ok: false, error: '“Uptown” is already on the list.' },
   ]);
-  expect((await db.execute("SELECT count(*) AS n FROM stores")).rows[0].n).toBe(2);
-  await call('POST', '/adjust', { storeId: 1, productId: 'f1', delta: 2 }, farm);
-  expect((await call('DELETE', '/stores/1', undefined, farm)).status).toBe(200);
-  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([]);
-  expect(await json('GET', '/stores')).toEqual([
-    { id: 1, name: 'Co-op', out: 1, low: 0 },
-    { id: 2, name: 'Uptown', out: 0, low: 0 },
-  ]);
-  expect((await call('DELETE', '/stores/2')).status).toBe(403);
-  expect((await json('GET', '/stores?ids=text', undefined, await admin())).map((s: { id: string }) => s.id)).toEqual(['1', '2']);
-  await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
-  expect((await call('DELETE', '/stores/1', undefined, await admin())).status).toBe(200);
-  expect((await db.execute("SELECT count(*) AS n FROM org_stores WHERE store_id = '1'")).rows[0].n).toBe(0);
-  expect((await db.execute("SELECT count(*) AS n FROM stock WHERE store_id = '1'")).rows[0].n).toBe(0);
+  expect(await ids(farm)).toEqual(['1', 's1', '2']);
+  expect(await ids()).toEqual(['1', '2']);
+  expect(await json('GET', '/stores/2/stock?ids=text', undefined, farm)).toEqual([{ id: 'f1', name: 'Eggs', count: 0 }]);
+  await call('POST', '/adjust', { storeId: 's1', productId: 'f1', delta: 2 }, farm);
+  expect((await call('DELETE', '/stores/2', undefined, farm)).status).toBe(200);
+  expect(await ids(farm)).toEqual(['1', 's1']);
+  expect(await ids()).toEqual(['1', '2']);
+  expect((await db.execute("SELECT count FROM stock WHERE store_id = '2'")).rows.map((r) => r.count)).toEqual([4]);
+  expect((await call('DELETE', '/stores/s1', undefined, farm)).status).toBe(200);
+  expect((await db.execute("SELECT count(*) AS n FROM stores WHERE id = 's1'")).rows[0].n).toBe(0);
+  expect((await db.execute("SELECT count(*) AS n FROM stock WHERE store_id = 's1'")).rows[0].n).toBe(0);
+  expect((await call('DELETE', '/stores/1')).status).toBe(200);
+  expect(await ids()).toEqual(['2']);
+  expect(await ids(farm)).toEqual(['1']);
 });
 
 test('Off By One is linked to every store once, so a store it leaves stays left', async () => {

@@ -17,7 +17,7 @@ const db = test
     });
 
 // Tests: the old team code is `test-code`, admin@example.com is Off By One's owner with the password
-// `test-password` and the session `test-admin`, and every emailed code is 123456. Local dev: codes go by email with RESEND_API_KEY,
+// `test-password`, and every emailed code is 123456. Local dev: codes go by email with RESEND_API_KEY,
 // else to this console.
 const auth = makeAuth(db, {
   secret: test ? 'test-secret-test-secret-test-secret' : (process.env.BETTER_AUTH_SECRET ?? ''),
@@ -34,14 +34,7 @@ await migrateAccounts(db, auth, server.adminEmail);
 if (test) {
   const ctx = await auth.$context;
   const admin = await ctx.internalAdapter.findUserByEmail('admin@example.com');
-  if (admin) {
-    await ctx.internalAdapter.linkAccount({ userId: admin.user.id, providerId: 'credential', accountId: admin.user.id, password: await ctx.password.hash('test-password') });
-    const now = new Date().toISOString();
-    await db.execute({
-      sql: "INSERT INTO session (id, token, userId, expiresAt, createdAt, updatedAt) VALUES ('test-admin', 'test-admin', ?1, ?2, ?3, ?3)",
-      args: [admin.user.id, new Date(Date.now() + 86_400_000).toISOString(), now],
-    });
-  }
+  if (admin) await ctx.internalAdapter.linkAccount({ userId: admin.user.id, providerId: 'credential', accountId: admin.user.id, password: await ctx.password.hash('test-password') });
 }
 
 // app.ts's local API address (its default). Not imported: app.ts imports Exact's modules, which only Exact's build reads.
