@@ -564,6 +564,7 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "open-admin"
   clock settle
   clock data
+  expect tree missing "remove-admin@example.com"
   type "new-org" "Farm"
   tap "add-org"
   clock data
