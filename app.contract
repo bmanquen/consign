@@ -57,6 +57,9 @@ shape Stock
   dropped: string
 
 // Which host draws the app: the store picker is a dropdown on the web and a sheet on phones.
+shape Host
+  web: bool
+
 shape Role
   admin: bool
 
@@ -82,9 +85,6 @@ shape StoreLink
 
 shape Orgs
   orgs: Org[]
-
-shape Host
-  web: bool
 
 // Android's top app bar has no item for a readout (role="status"), so there the header stays in the page.
 shape Page
@@ -225,6 +225,7 @@ component App
 
   action pull
     refresh role
+    refresh orgList
     refresh stores
     refresh products
     refresh stock

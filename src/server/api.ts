@@ -18,8 +18,10 @@ const send = (body: unknown, status = 200) => Response.json(body, { status, head
 const REMOVED = 'That product or store was removed. The list is up to date now.';
 const removed = () => send({ error: REMOVED }, 409);
 // The store and the product, both the signed-in organization's (its ID at ?<org>).
-const bothExist = (org: number) => `EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?1 AND org_id = ?${org}) AND EXISTS (SELECT 1 FROM products WHERE id = ?2 AND org_id = ?${org})`;
+const bothExist = (org: number, store = '?1') => `EXISTS (SELECT 1 FROM org_stores WHERE store_id = ${store} AND org_id = ?${org}) AND EXISTS (SELECT 1 FROM products WHERE id = ?2 AND org_id = ?${org})`;
 const LINK_NAMED = 'INSERT OR IGNORE INTO org_stores SELECT ?1, id FROM stores WHERE lower(name) = lower(?2)';
+const ALIAS_LINKED = 'INSERT OR IGNORE INTO store_aliases SELECT ?1, id FROM stores WHERE lower(name) = lower(?2) AND changes() > 0';
+const ALIASED = 'coalesce((SELECT store_id FROM store_aliases WHERE id = ?1), ?1)';
 
 // Builds already on phones read row IDs as numbers and refuse a list with any other, so a list they
 // ask for (no `?ids=text`) leaves out the stores and products added by UUID, until they update.
@@ -60,7 +62,8 @@ type Applied = { r: 'applied' } | { r: 'refused'; error: string } | { r: 'unknow
 // - adjust: adds its delta (a typed count is sent as one too: the typed number less the one shown).
 // - add: a new store or product, whose ID is the change's (a UUID the device made); a name already on
 //   the list, in any case, is refused. A store's name is shared by every business, so adding one another
-//   business added links it to this one too, and the refusal says it's on the list now.
+//   business added links it to this one instead, and the device's ID becomes another name for that store,
+//   so the counts it sent with that ID land there.
 // A product belongs to the signed-in organization (`org`), and a count reaches only the stores linked to
 // it: another organization's products, and unlinked stores, are never found, so changing one is refused as
 // removed.
@@ -79,11 +82,17 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who)
     const [res, linked] = await db.batch(
       [
         { sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`, args },
-        ...(list === 'stores' ? [{ sql: LINK_NAMED, args: [org, name] }] : []),
+        ...(list === 'stores'
+          ? [
+              { sql: LINK_NAMED, args: [org, name] },
+              { sql: ALIAS_LINKED, args: [id, name] },
+            ]
+          : []),
       ],
       'write',
     );
     if (res.rowsAffected > 0 || linked?.rowsAffected) return { r: 'applied' };
+    if (list === 'stores' && (await db.execute({ sql: 'SELECT 1 FROM store_aliases WHERE id = ?', args: [id] })).rows.length) return { r: 'applied' };
     // Named as it's stored ("Downtown"), not as typed ("downtown"), so people see which row matches.
     const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}) ORDER BY id = ?1 DESC LIMIT 1`, args });
     const row = same.rows[0];
@@ -95,14 +104,14 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who)
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
   if (!storeId || !productId || typeof delta !== 'number' || !Number.isInteger(delta) || Math.abs(delta) > MAX_COUNT) return { r: 'refused', error: INVALID };
   // The count and its history row change together, and only if this ID was never applied.
-  const once = `${bothExist(6)} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
+  const once = `${bothExist(6, ALIASED)} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?5)`;
   const [res] = await db.batch(
     [
       {
-        sql: `INSERT INTO stock SELECT ?1, ?2, max(0, ?3) WHERE ${once} ON CONFLICT DO UPDATE SET count = min(?4, max(0, count + ?3))`,
+        sql: `INSERT INTO stock SELECT ${ALIASED}, ?2, max(0, ?3) WHERE ${once} ON CONFLICT DO UPDATE SET count = min(?4, max(0, count + ?3))`,
         args: [storeId, productId, delta, MAX_COUNT, id, org],
       },
-      { sql: `INSERT INTO stock_changes SELECT ?5, ?1, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta, Date.now(), id, org] },
+      { sql: `INSERT INTO stock_changes SELECT ?5, ${ALIASED}, ?2, ?3, ?4 WHERE ${once}`, args: [storeId, productId, delta, Date.now(), id, org] },
     ],
     'write',
   );
@@ -359,6 +368,11 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
       const { role } = body;
       if (!isEmail(email) || (role !== 'owner' && role !== 'member')) return send({ error: 'Enter an email address and a role of owner or member.' }, 400);
       if (!id || !(await exists(db, 'organization', id))) return removed();
+      const elsewhere = await db.execute({
+        sql: 'SELECT o.name FROM member m JOIN user u ON u.id = m.userId JOIN organization o ON o.id = m.organizationId WHERE u.email = ? AND m.organizationId != ? LIMIT 1',
+        args: [email, id],
+      });
+      if (elsewhere.rows.length) return send({ error: `${email} already belongs to ${String(elsewhere.rows[0].name)}. Remove them there first.` }, 409);
       const now = new Date().toISOString();
       await db.batch(
         [
@@ -531,6 +545,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           // Keeps the highest number deleted, so an old build's add never takes it again.
           { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?2) ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },
           { sql: `DELETE FROM stock WHERE ${list === 'stores' ? 'store_id' : 'product_id'} = ?1 AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1)`, args: [id] },
+          ...(list === 'stores' ? [{ sql: 'DELETE FROM store_aliases WHERE store_id = ?1 AND NOT EXISTS (SELECT 1 FROM stores WHERE id = ?1)', args: [id] }] : []),
         ],
         'write',
       );

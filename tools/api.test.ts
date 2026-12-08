@@ -600,11 +600,18 @@ test('a vendor reaches only its own stores; adding or deleting one changes only 
   expect(await ids(farm)).toEqual(['1', 's1', '2']);
   expect(await ids()).toEqual(['1', '2']);
   expect(await json('GET', '/stores/2/stock?ids=text', undefined, farm)).toEqual([{ id: 'f1', name: 'Eggs', count: 0 }]);
+  expect((await json('POST', '/changes', { changes: [{ id: 's2', kind: 'add', list: 'stores', name: 'uptown' }, { id: 't1', kind: 'adjust', storeId: 's2', productId: 'f1', delta: 3 }, { id: 't1', kind: 'adjust', storeId: 's2', productId: 'f1', delta: 3 }] }, farm)).results).toEqual([
+    { id: 's2', ok: true },
+    { id: 't1', ok: true },
+    { id: 't1', ok: true },
+  ]);
+  expect(await json('GET', '/stores/2/stock?ids=text', undefined, farm)).toEqual([{ id: 'f1', name: 'Eggs', count: 3 }]);
+  expect((await json('POST', '/changes', { changes: [{ id: 's3', kind: 'add', list: 'stores', name: 'Uptown' }] }, farm)).results[0].ok).toBe(false);
   await call('POST', '/adjust', { storeId: 's1', productId: 'f1', delta: 2 }, farm);
   expect((await call('DELETE', '/stores/2', undefined, farm)).status).toBe(200);
   expect(await ids(farm)).toEqual(['1', 's1']);
   expect(await ids()).toEqual(['1', '2']);
-  expect((await db.execute("SELECT count FROM stock WHERE store_id = '2'")).rows.map((r) => r.count)).toEqual([4]);
+  expect((await db.execute("SELECT count FROM stock WHERE store_id = '2' ORDER BY count")).rows.map((r) => r.count)).toEqual([3, 4]);
   expect((await call('DELETE', '/stores/s1', undefined, farm)).status).toBe(200);
   expect((await db.execute("SELECT count(*) AS n FROM stores WHERE id = 's1'")).rows[0].n).toBe(0);
   expect((await db.execute("SELECT count(*) AS n FROM stock WHERE store_id = 's1'")).rows[0].n).toBe(0);
@@ -637,6 +644,8 @@ test('the admin adds a business and a person, links its stores, and removing the
   expect((await call('POST', `/orgs/${farm.id}/people`, { email: 'not an email', role: 'owner' }, token)).status).toBe(400);
   expect((await call('POST', `/orgs/${farm.id}/people`, { email: 'jo@farm.example', role: 'boss' }, token)).status).toBe(400);
   expect((await call('POST', `/orgs/${farm.id}/people`, { email: ' Jo@Farm.example ', role: 'owner' }, token)).status).toBe(200);
+  expect((await call('POST', `/orgs/${farm.id}/people`, { email: 'jo@farm.example', role: 'owner' }, token)).status).toBe(200);
+  expect((await call('POST', '/orgs/offbyone/people', { email: 'jo@farm.example', role: 'member' }, token)).status).toBe(409);
   expect((await call('POST', `/orgs/${farm.id}/stores`, { storeId: '2' }, token)).status).toBe(200);
   expect((await call('POST', `/orgs/${farm.id}/stores`, { storeId: '9' }, token)).status).toBe(409);
   expect((await call('POST', '/orgs/nobody/people', { email: 'x@y.example', role: 'member' }, token)).status).toBe(409);
