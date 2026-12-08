@@ -27,11 +27,11 @@ const TABLES: Record<string, string> = {
   retired: 'list TEXT PRIMARY KEY, n INTEGER NOT NULL',
   // One row per approved Square account.
   // shortcut: tokens are unencrypted; encrypt them before more stores connect.
-  square_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at TEXT NOT NULL, connected_at INTEGER NOT NULL',
+  square_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at TEXT NOT NULL, connected_at INTEGER NOT NULL, store_id TEXT',
   // One row per approved Clover merchant. `expires_at` is the access token's, in Unix seconds; 0 for a token the
   // merchant made in their own dashboard (no refresh token), which doesn't expire.
   // shortcut: tokens are unencrypted; encrypt them before more stores connect.
-  clover_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at INTEGER NOT NULL, connected_at INTEGER NOT NULL',
+  clover_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at INTEGER NOT NULL, connected_at INTEGER NOT NULL, store_id TEXT',
 };
 export const SCHEMA = Object.entries(TABLES).map(([t, cols]) => `CREATE TABLE IF NOT EXISTS ${t} (${cols})`);
 
@@ -64,12 +64,20 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
   // shortcut: two instances starting at once on the first deploy can both create a table, failing one request; ready() retries on the next.
   await (await getMigrations(auth.options)).runMigrations();
   const has = await db.execute("SELECT 1 FROM pragma_table_info('products') WHERE name = 'org_id'");
+  const linked = await db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'org_stores'");
+  const unplaced = [];
+  for (const t of ['square_connections', 'clover_connections']) {
+    if (!(await db.execute(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'store_id'`)).rows.length) unplaced.push(`ALTER TABLE ${t} ADD COLUMN store_id TEXT`);
+  }
   // The admin is added once, with Off By One, so an admin who deletes their account stays deleted.
   if ((await db.execute({ sql: 'SELECT 1 FROM organization WHERE id = ?', args: [OFF_BY_ONE] })).rows.length) adminEmail = undefined;
   const now = new Date().toISOString();
   await db.batch(
     [
       ...(has.rows.length ? [] : ['ALTER TABLE products ADD COLUMN org_id TEXT']),
+      ...unplaced,
+      'CREATE TABLE IF NOT EXISTS org_stores (org_id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, store_id))',
+      ...(linked.rows.length ? [] : [{ sql: 'INSERT OR IGNORE INTO org_stores SELECT ?, id FROM stores', args: [OFF_BY_ONE] }]),
       { sql: "INSERT INTO organization (id, name, slug, createdAt) VALUES (?1, 'Off By One', 'off-by-one', ?2) ON CONFLICT DO NOTHING", args: [OFF_BY_ONE, now] },
       { sql: 'UPDATE products SET org_id = ? WHERE org_id IS NULL', args: [OFF_BY_ONE] },
       ...(adminEmail

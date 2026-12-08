@@ -10,6 +10,7 @@ let db: ReturnType<typeof createClient>;
 let server: Server;
 // Codes sent by email, by address; every code is the last one sent there.
 let mail: Record<string, string>;
+let adminToken: string;
 const serverOn = (d: typeof db): Server => ({
   auth: makeAuth(d, { secret: 'test-secret-test-secret-test-secret', send: async (email, code) => void (mail[email] = code) }),
   teamCode: 'team',
@@ -18,6 +19,7 @@ const serverOn = (d: typeof db): Server => ({
 beforeEach(async () => {
   db = createClient({ url: ':memory:' });
   mail = {};
+  adminToken = '';
   server = serverOn(db);
   await db.batch(SCHEMA, 'write');
   await migrateAccounts(db, server.auth, server.adminEmail);
@@ -40,6 +42,14 @@ const setPassword = async (email: string, password = PASSWORD) => {
   expect((await call('POST', '/auth/email-otp/send-verification-otp', { email, type: 'forget-password' }, '')).status).toBe(200);
   return (await call('POST', '/auth/email-otp/reset-password', { email, otp: mail[email] ?? 'none', password }, '')).status;
 };
+const admin = async () => {
+  if (!adminToken) {
+    await setPassword('admin@example.com');
+    adminToken = await signIn('admin@example.com');
+  }
+  return adminToken;
+};
+const addStore = async (name: string) => call('POST', '/stores', { name }, await admin());
 
 test('only the team code gets in', async () => {
   expect((await call('GET', '/stores', undefined, 'nope')).status).toBe(401);
@@ -48,7 +58,7 @@ test('only the team code gets in', async () => {
 });
 
 test('a store counts its products out (0) and low (1 to 3)', async () => {
-  await call('POST', '/stores', { name: 'Downtown' });
+  await addStore('Downtown');
   for (const name of ['A', 'B', 'C', 'D']) await call('POST', '/products', { name });
   await call('POST', '/set', { storeId: 1, productId: 2, count: 3 });
   await call('POST', '/set', { storeId: 1, productId: 3, count: 4 });
@@ -58,7 +68,7 @@ test('a store counts its products out (0) and low (1 to 3)', async () => {
 });
 
 test('+/− never goes below 0, and adds up when two people tap at once', async () => {
-  await call('POST', '/stores', { name: 'Downtown' });
+  await addStore('Downtown');
   await call('POST', '/products', { name: 'Decaf' });
   await call('POST', '/adjust', { storeId: 1, productId: 1, delta: -2 });
   await Promise.all([1, 1, 1].map((delta) => call('POST', '/adjust', { storeId: 1, productId: 1, delta })));
@@ -66,7 +76,7 @@ test('+/− never goes below 0, and adds up when two people tap at once', async 
 });
 
 test('a queued change sent twice counts once and is kept in the history', async () => {
-  await call('POST', '/stores', { name: 'Downtown' });
+  await addStore('Downtown');
   await call('POST', '/products', { name: 'Decaf' });
   const change = { storeId: 1, productId: 1, delta: 2, changeId: 'phone-a-1' };
   // Two sends at once (a retry racing its lost reply) and one later: all answered OK, applied once.
@@ -85,7 +95,7 @@ test('a queued change sent twice counts once and is kept in the history', async 
 });
 
 test('a batch of changes applies in order, once each, and stops at a kind it does not know', async () => {
-  await call('POST', '/stores', { name: 'Downtown' });
+  await addStore('Downtown');
   await call('POST', '/products', { name: 'Decaf' });
   const tap = (id: string, delta: number, productId = 1) => ({ id, kind: 'adjust', storeId: 1, productId, delta });
   const batch = async (changes: unknown[]) => (await json('POST', '/changes', { changes })).results;
@@ -113,7 +123,7 @@ test('a store or product added on a phone keeps its UUID, and a name already on 
   const p = '6f1c2a9e-0000-4000-8000-000000000001';
   const st = '6f1c2a9e-0000-4000-8000-000000000002';
   // Phone A adds both, then taps the new product at the new store: +2, then a typed 7 sent as +5.
-  expect(await batch([add(p, 'products', 'Oat milk'), add(st, 'stores', 'Uptown'), tap('t1', st, p, 2), tap('t2', st, p, 5)])).toEqual([
+  expect((await json('POST', '/changes', { changes: [add(p, 'products', 'Oat milk'), add(st, 'stores', 'Uptown'), tap('t1', st, p, 2), tap('t2', st, p, 5)] }, await admin())).results).toEqual([
     { id: p, ok: true },
     { id: st, ok: true },
     { id: 't1', ok: true },
@@ -147,7 +157,7 @@ test('a store or product added on a phone keeps its UUID, and a name already on 
 });
 
 test('a deleted number is never reused, so a late tap for it never lands on another item', async () => {
-  await call('POST', '/stores', { name: 'Downtown' });
+  await addStore('Downtown');
   await call('POST', '/products', { name: 'Decaf' });
   await call('POST', '/products', { name: 'Oat milk' });
   await call('DELETE', '/products/2');
@@ -189,7 +199,7 @@ test('a database from before text IDs keeps its rows, numbered as before', async
   );
   await migrate(db);
   await migrate(db); // a second start changes nothing
-  await migrateAccounts(db, server.auth);
+  await migrateAccounts(db, server.auth, server.adminEmail);
   expect(await json('GET', '/stores/2/stock')).toEqual([{ id: 1, name: 'Decaf', count: 4 }]);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 1, delta: 1, changeId: 'c1' })).status).toBe(200);
   expect(await json('GET', '/stores?ids=text')).toEqual([
@@ -197,28 +207,28 @@ test('a database from before text IDs keeps its rows, numbered as before', async
     { id: '1', name: 'Downtown', out: 1, low: 0 },
   ]);
   expect((await db.execute("SELECT typeof(store_id) AS t, count FROM stock")).rows.map((r) => [r.t, r.count])).toEqual([['text', 5]]);
-  expect((await call('POST', '/stores', { name: 'Uptown' })).status).toBe(201);
+  expect((await addStore('Uptown')).status).toBe(201);
   // Store 3 was deleted before the move, so it's never handed out again.
   expect((await db.execute("SELECT id FROM stores WHERE name = 'Uptown'")).rows[0].id).toBe('4');
 });
 
 test('a count for a removed store is refused, and removing a store removes its counts', async () => {
-  await call('POST', '/stores', { name: 'Downtown' });
+  await addStore('Downtown');
   await call('POST', '/products', { name: 'Decaf' });
   await call('POST', '/set', { storeId: 1, productId: 1, count: 5 });
-  expect((await call('DELETE', '/stores/1')).status).toBe(200);
+  expect((await call('DELETE', '/stores/1', undefined, await admin())).status).toBe(200);
   expect((await db.execute('SELECT count(*) AS n FROM stock')).rows[0].n).toBe(0);
   expect((await call('POST', '/adjust', { storeId: 1, productId: 1, delta: 1 })).status).toBe(409);
   expect((await db.execute('SELECT count(*) AS n FROM stock')).rows[0].n).toBe(0);
 });
 
 test('bad input is refused', async () => {
-  await call('POST', '/stores', { name: 'Downtown' });
+  await addStore('Downtown');
   await call('POST', '/products', { name: 'Decaf' });
-  expect((await call('POST', '/stores', { name: 'x'.repeat(101) })).status).toBe(400);
-  expect((await call('POST', '/stores', { name: '   ' })).status).toBe(400);
+  expect((await addStore('x'.repeat(101))).status).toBe(400);
+  expect((await addStore('   ')).status).toBe(400);
   // A name already there, in any case, is refused; the same name in the other list is fine.
-  const dup = await call('POST', '/stores', { name: ' downtown ' });
+  const dup = await addStore(' downtown ');
   expect(dup.status).toBe(409);
   expect((await dup.json()).error).toBe('“Downtown” is already on the list.');
   expect((await call('POST', '/products', { name: 'Downtown' })).status).toBe(201);
@@ -230,17 +240,32 @@ test('bad input is refused', async () => {
   expect((await call('GET', '/nowhere')).status).toBe(404);
 });
 
+const connectLinks = async () => {
+  await addStore('Co-op');
+  expect((await call('GET', '/stores/1/connect')).status).toBe(403);
+  expect((await call('GET', '/stores/9/connect', undefined, await admin())).status).toBe(409);
+  const res = await call('GET', '/stores/1/connect', undefined, await admin());
+  expect(res.status).toBe(200);
+  const links: { clover: string; square: string } = await res.json();
+  return links;
+};
+
 test('a store owner approves read-only Square access, and only their own browser can finish it', async () => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
-  const start = await get('/square/connect');
+  const links = await connectLinks();
+  expect(new URL(links.square).pathname).toBe('/api/square/connect');
+  expect((await get('/square/connect')).status).toBe(400);
+  expect((await get(`/square/connect?link=${encodeURIComponent(new URL(links.square).searchParams.get('link')!.replace(/^[^.]+/, 'other'))}`)).status).toBe(400);
+  const start = await get(new URL(links.square).pathname.slice(4) + new URL(links.square).search);
   expect(start.status).toBe(302);
   const to = new URL(start.headers.get('location')!);
   expect(to.origin + to.pathname).toBe('https://connect.squareup.com/oauth2/authorize');
   expect(to.searchParams.get('scope')!.split(' ').every((s) => s.endsWith('_READ'))).toBe(true);
   expect(to.searchParams.has('session')).toBe(false);
   const state = to.searchParams.get('state')!;
-  expect(start.headers.get('set-cookie')).toContain(`square_state=${state};`);
+  const cookie = start.headers.get('set-cookie')!.split(';')[0];
+  expect(cookie.startsWith(`square_state=${state}.`)).toBe(true);
 
   const sent: unknown[] = [];
   const realFetch = globalThis.fetch;
@@ -251,32 +276,36 @@ test('a store owner approves read-only Square access, and only their own browser
   try {
     // No cookie, a wrong state, or a decline never reaches Square.
     expect((await get(`/square/callback?code=c&state=${state}`)).status).toBe(400);
-    expect((await get('/square/callback?code=c&state=other', `square_state=${state}`)).status).toBe(400);
-    expect((await get('/square/callback?error=access_denied', `square_state=${state}`)).status).toBe(200);
+    expect((await get('/square/callback?code=c&state=other', cookie)).status).toBe(400);
+    expect((await get(`/square/callback?code=c&state=${state}`, `square_state=${state}`)).status).toBe(400);
+    expect((await get('/square/callback?error=access_denied', cookie)).status).toBe(200);
     expect(sent).toEqual([]);
     const stub = globalThis.fetch;
     globalThis.fetch = asFetch(() => Promise.reject(new Error('offline')));
-    expect((await get(`/square/callback?code=c&state=${state}`, `square_state=${state}`)).status).toBe(502);
+    expect((await get(`/square/callback?code=c&state=${state}`, cookie)).status).toBe(502);
     globalThis.fetch = stub;
-    const done = await get(`/square/callback?code=c&state=${state}`, `a=b; square_state=${state}`);
+    const done = await get(`/square/callback?code=c&state=${state}`, `a=b; ${cookie}`);
     expect(done.status).toBe(200);
     expect(sent).toEqual([{ client_id: 'app', client_secret: 'secret', code: 'c', grant_type: 'authorization_code' }]);
   } finally {
     globalThis.fetch = realFetch;
   }
-  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token FROM square_connections')).rows.map((r) => [r.merchant_id, r.access_token, r.refresh_token]);
-  expect(rows).toEqual([['M1', 'a1', 'r1']]);
+  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, store_id FROM square_connections')).rows.map((r) => Array.from(r));
+  expect(rows).toEqual([['M1', 'a1', 'r1', '1']]);
 });
 
 test('a store owner approves read-only Clover access, and only their own browser can finish it', async () => {
   Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
-  const start = await get('/clover/connect');
+  const links = await connectLinks();
+  expect((await get('/clover/connect')).status).toBe(400);
+  const start = await get(new URL(links.clover).pathname.slice(4) + new URL(links.clover).search);
   expect(start.status).toBe(302);
   const to = new URL(start.headers.get('location')!);
   expect(to.origin + to.pathname).toBe('https://www.clover.com/oauth/v2/authorize');
   const state = to.searchParams.get('state')!;
-  expect(start.headers.get('set-cookie')).toContain(`clover_state=${state};`);
+  const cookie = start.headers.get('set-cookie')!.split(';')[0];
+  expect(cookie.startsWith(`clover_state=${state}.`)).toBe(true);
 
   const sent: string[] = [];
   const realFetch = globalThis.fetch;
@@ -290,13 +319,14 @@ test('a store owner approves read-only Clover access, and only their own browser
   try {
     // No cookie, a wrong state, or a decline never reaches Clover.
     expect((await get(`/clover/callback?${ok}`)).status).toBe(400);
-    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=other`, `clover_state=${state}`)).status).toBe(400);
-    expect((await get('/clover/callback?error=access_denied', `clover_state=${state}`)).status).toBe(200);
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=other`, cookie)).status).toBe(400);
+    expect((await get(`/clover/callback?${ok}`, `clover_state=${state}`)).status).toBe(400);
+    expect((await get('/clover/callback?error=access_denied', cookie)).status).toBe(200);
     expect(sent).toEqual([]);
     // A merchant_id the token doesn't open is refused.
-    expect((await get(`/clover/callback?code=c&merchant_id=M2&state=${state}`, `clover_state=${state}`)).status).toBe(502);
+    expect((await get(`/clover/callback?code=c&merchant_id=M2&state=${state}`, cookie)).status).toBe(502);
     sent.length = 0;
-    expect((await get(`/clover/callback?${ok}`, `a=b; clover_state=${state}`)).status).toBe(200);
+    expect((await get(`/clover/callback?${ok}`, `a=b; ${cookie}`)).status).toBe(200);
     expect(sent).toEqual([
       `https://api.clover.com/oauth/v2/token ${JSON.stringify({ client_id: 'app', client_secret: 'secret', code: 'c' })}`,
       'https://api.clover.com/v3/merchants/M1 Bearer a1',
@@ -304,13 +334,13 @@ test('a store owner approves read-only Clover access, and only their own browser
   } finally {
     globalThis.fetch = realFetch;
   }
-  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, expires_at FROM clover_connections')).rows.map((r) => Array.from(r));
-  expect(rows).toEqual([['M1', 'a1', 'r1', 1_900_000_000]]);
+  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, expires_at, store_id FROM clover_connections')).rows.map((r) => Array.from(r));
+  expect(rows).toEqual([['M1', 'a1', 'r1', 1_900_000_000, '1']]);
 });
 
 test('a Clover store reads as its categories, items and paid sales, refreshing an expired token first', async () => {
   Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: 'sandbox' });
-  await db.execute(`INSERT INTO clover_connections VALUES ('M1', 'old', 'r1', 1000, 0)`);
+  await db.execute(`INSERT INTO clover_connections VALUES ('M1', 'old', 'r1', 1000, 0, 's1')`);
   const auth: string[] = [];
   const realFetch = globalThis.fetch;
   // Like Clover's sandbox: a second request while one is in flight, and the first categories read, get 429.
@@ -366,8 +396,8 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
     { orderId: 'O1', at: 5, itemId: 'X', name: 'Decaf', qty: 1, cents: 1299 },
     { orderId: 'O1', at: 5, itemId: '', name: 'Bulk', qty: 2.5, cents: 2000 },
   ]);
-  const saved = (await db.execute('SELECT access_token, refresh_token FROM clover_connections')).rows.map((r) => Array.from(r));
-  expect(saved).toEqual([['new', 'r2']]);
+  const saved = (await db.execute('SELECT access_token, refresh_token, store_id FROM clover_connections')).rows.map((r) => Array.from(r));
+  expect(saved).toEqual([['new', 'r2', 's1']]);
 });
 
 // Adds a business with one person in it, as the admin screen (#22) will.
@@ -475,13 +505,14 @@ test('deleting an account takes its password and removes everything that names t
 });
 
 test('a vendor sees and changes only its own products, and the old team code is Off By One', async () => {
-  await call('POST', '/stores', { name: 'Co-op' });
+  await addStore('Co-op');
   await call('POST', '/products', { name: 'Decaf' });
   await call('POST', '/set', { storeId: 1, productId: 1, count: 0 });
   await addVendor('farm', 'farm@example.com');
   await setPassword('farm@example.com');
   const farm = await signIn('farm@example.com');
   const farmJson = (method: string, path: string, body?: unknown) => json(method, path, body, farm);
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
   // Same name as Off By One's product: a different business may use it.
   expect((await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Decaf' }] }, farm)).status).toBe(200);
   expect(await farmJson('GET', '/products?ids=text')).toEqual([{ id: 'f1', name: 'Decaf', out: 0, low: 0 }]);
@@ -501,4 +532,52 @@ test('a vendor sees and changes only its own products, and the old team code is 
   // Taken out of the business, the farm's session stops working at once.
   await db.execute("DELETE FROM member WHERE userId = 'farm@example.com'");
   expect((await call('GET', '/products', undefined, farm)).status).toBe(401);
+});
+
+test('a vendor reaches only its linked stores, never adds or deletes one, and leaving one keeps its counts', async () => {
+  await addStore('Co-op');
+  await addStore('Uptown');
+  await call('POST', '/products', { name: 'Decaf' });
+  await call('POST', '/set', { storeId: 2, productId: 1, count: 4 });
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
+  await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Eggs' }] }, farm);
+  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0 }]);
+  expect((await call('GET', '/stores/2/stock', undefined, farm)).status).toBe(409);
+  expect((await call('POST', '/set', { storeId: 2, productId: 'f1', count: 3 }, farm)).status).toBe(409);
+  expect((await call('POST', '/adjust', { storeId: 2, productId: 'f1', delta: 3 }, farm)).status).toBe(409);
+  expect((await json('POST', '/changes', { changes: [{ id: 'f2', kind: 'adjust', storeId: '2', productId: 'f1', delta: 3 }] }, farm)).results[0].ok).toBe(false);
+  expect((await call('POST', '/stores', { name: 'Farm stand' }, farm)).status).toBe(403);
+  expect((await call('POST', '/stores', { name: 'Farm stand' })).status).toBe(403);
+  expect((await json('POST', '/changes', { changes: [{ id: 's1', kind: 'add', list: 'stores', name: 'Farm stand' }] }, farm)).results).toEqual([
+    { id: 's1', ok: false, error: 'Only the admin can add a store.' },
+  ]);
+  expect((await db.execute("SELECT count(*) AS n FROM stores")).rows[0].n).toBe(2);
+  await call('POST', '/adjust', { storeId: 1, productId: 'f1', delta: 2 }, farm);
+  expect((await call('DELETE', '/stores/1', undefined, farm)).status).toBe(200);
+  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([]);
+  expect(await json('GET', '/stores')).toEqual([
+    { id: 1, name: 'Co-op', out: 1, low: 0 },
+    { id: 2, name: 'Uptown', out: 0, low: 0 },
+  ]);
+  expect((await call('DELETE', '/stores/2')).status).toBe(200);
+  expect((await json('GET', '/stores?ids=text', undefined, await admin())).map((s: { id: string }) => s.id)).toEqual(['1']);
+  expect((await db.execute("SELECT count FROM stock WHERE store_id = '2'")).rows.map((r) => r.count)).toEqual([4]);
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
+  expect((await call('DELETE', '/stores/1', undefined, await admin())).status).toBe(200);
+  expect((await db.execute("SELECT count(*) AS n FROM org_stores WHERE store_id = '1'")).rows[0].n).toBe(0);
+  expect((await db.execute("SELECT count(*) AS n FROM stock WHERE store_id = '1'")).rows[0].n).toBe(0);
+});
+
+test('Off By One is linked to every store once, so a store it leaves stays left', async () => {
+  db = createClient({ url: ':memory:' });
+  server = serverOn(db);
+  await db.batch([...SCHEMA, "INSERT INTO stores VALUES ('1', 'Co-op'), ('2', 'Uptown')"], 'write');
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  expect((await json('GET', '/stores')).map((s: { id: number }) => s.id)).toEqual([1, 2]);
+  await call('DELETE', '/stores/2');
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  expect((await json('GET', '/stores')).map((s: { id: number }) => s.id)).toEqual([1]);
 });
