@@ -313,18 +313,28 @@ test('an approve link works only as signed, until it expires, and while its stor
   expect(start.status).toBe(302);
   const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
   const cookie = start.headers.get('set-cookie')?.split(';')[0] ?? '';
+  const squareStart = await get(links.square);
+  const squareState = new URL(squareStart.headers.get('location') ?? '').searchParams.get('state');
+  const squareCookie = squareStart.headers.get('set-cookie')?.split(';')[0] ?? '';
   const realFetch = globalThis.fetch;
   const sent: string[] = [];
   globalThis.fetch = asFetch(async (url) => (sent.push(url), Response.json({})));
   try {
     expect((await call('DELETE', '/stores/1', undefined, await admin())).status).toBe(200);
     expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, cookie)).status).toBe(400);
+    expect((await get(`/square/callback?code=c&state=${squareState}`, squareCookie)).status).toBe(400);
     expect((await get(links.square)).status).toBe(400);
+    expect(sent).toEqual([]);
+    expect((await db.execute('SELECT count(*) AS n FROM clover_connections')).rows[0].n).toBe(0);
+    db.close();
+    const down = await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, cookie);
+    expect(down.status).toBe(502);
+    expect(await down.text()).toContain('Open the approve link again.');
+    expect((await get(`/square/callback?code=c&state=${squareState}`, squareCookie)).status).toBe(502);
     expect(sent).toEqual([]);
   } finally {
     globalThis.fetch = realFetch;
   }
-  expect((await db.execute('SELECT count(*) AS n FROM clover_connections')).rows[0].n).toBe(0);
 });
 
 test('a store owner approves read-only Clover access, and only their own browser can finish it', async () => {
