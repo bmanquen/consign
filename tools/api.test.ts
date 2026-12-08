@@ -595,7 +595,7 @@ test('a vendor reaches only its own stores; adding or deleting one changes only 
   expect((await json('POST', '/changes', { changes: [{ id: 'f2', kind: 'adjust', storeId: '2', productId: 'f1', delta: 3 }] }, farm)).results[0].ok).toBe(false);
   expect((await json('POST', '/changes', { changes: [{ id: 's1', kind: 'add', list: 'stores', name: 'Farm stand' }, { id: 's2', kind: 'add', list: 'stores', name: 'uptown' }] }, farm)).results).toEqual([
     { id: 's1', ok: true },
-    { id: 's2', ok: false, error: '“Uptown” is already on the list.' },
+    { id: 's2', ok: true },
   ]);
   expect(await ids(farm)).toEqual(['1', 's1', '2']);
   expect(await ids()).toEqual(['1', '2']);
@@ -622,4 +622,71 @@ test('Off By One is linked to every store once, so a store it leaves stays left'
   await db.execute("DELETE FROM org_stores WHERE store_id = '2'");
   await migrateAccounts(db, server.auth, server.adminEmail);
   expect((await json('GET', '/stores')).map((s: { id: number }) => s.id)).toEqual([1]);
+});
+
+test('the admin adds a business and a person, links its stores, and removing the person ends their access', async () => {
+  await addStore('Co-op');
+  await addStore('Uptown');
+  const token = await admin();
+  const adminJson = (method: string, path: string, body?: unknown) => json(method, path, body, token);
+  expect(await adminJson('GET', '/me')).toEqual({ admin: true });
+  expect((await adminJson('POST', '/orgs', { name: '  Sheets Farm ' })).ok).toBe(true);
+  expect((await call('POST', '/orgs', { name: 'sheets farm' }, token)).status).toBe(409);
+  const farm = (await adminJson('GET', '/orgs')).orgs.find((o: { name: string }) => o.name === 'Sheets Farm');
+  expect(farm).toEqual({ id: farm.id, name: 'Sheets Farm', people: [], stores: [] });
+  expect((await call('POST', `/orgs/${farm.id}/people`, { email: 'not an email', role: 'owner' }, token)).status).toBe(400);
+  expect((await call('POST', `/orgs/${farm.id}/people`, { email: 'jo@farm.example', role: 'boss' }, token)).status).toBe(400);
+  expect((await call('POST', `/orgs/${farm.id}/people`, { email: ' Jo@Farm.example ', role: 'owner' }, token)).status).toBe(200);
+  expect((await call('POST', `/orgs/${farm.id}/stores`, { storeId: '2' }, token)).status).toBe(200);
+  expect((await call('POST', `/orgs/${farm.id}/stores`, { storeId: '9' }, token)).status).toBe(409);
+  expect((await call('POST', '/orgs/nobody/people', { email: 'x@y.example', role: 'member' }, token)).status).toBe(409);
+  const got = await adminJson('GET', '/orgs');
+  expect(got.stores).toEqual([{ id: '1', name: 'Co-op' }, { id: '2', name: 'Uptown' }]);
+  const listed = got.orgs.find((o: { id: string }) => o.id === farm.id);
+  expect(listed.people.map((p: { email: string; role: string }) => [p.email, p.role])).toEqual([['jo@farm.example', 'owner']]);
+  expect(listed.stores).toEqual(['2']);
+  expect(await setPassword('jo@farm.example')).toBe(200);
+  const jo = await signIn('jo@farm.example');
+  expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false });
+  expect(await json('GET', '/products?ids=text', undefined, jo)).toEqual([]);
+  expect((await json('GET', '/stores?ids=text', undefined, jo)).map((s: { name: string }) => s.name)).toEqual(['Uptown']);
+  expect((await call('DELETE', `/orgs/${farm.id}/stores/2`, undefined, token)).status).toBe(200);
+  expect(await json('GET', '/stores?ids=text', undefined, jo)).toEqual([]);
+  expect((await call('DELETE', `/orgs/${farm.id}/people/${listed.people[0].id}`, undefined, token)).status).toBe(200);
+  expect((await call('GET', '/stores', undefined, jo)).status).toBe(401);
+  const self = got.orgs.find((o: { id: string }) => o.id === 'offbyone').people[0];
+  expect((await call('DELETE', `/orgs/offbyone/people/${self.id}`, undefined, token)).status).toBe(400);
+  expect((await call('GET', '/orgs', undefined, token)).status).toBe(200);
+});
+
+test('nobody but the admin reaches the admin endpoints', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  for (const code of ['team', farm]) {
+    expect(await json('GET', '/me', undefined, code)).toEqual({ admin: false });
+    for (const [method, path, body] of [['GET', '/orgs'], ['POST', '/orgs', { name: 'Mine' }], ['POST', '/orgs/farm/people', { email: 'x@y.example', role: 'owner' }], ['DELETE', '/orgs/farm/people/farm@example.com'], ['POST', '/orgs/farm/stores', { storeId: '1' }], ['DELETE', '/orgs/farm/stores/1']] as const) {
+      expect([method, path, (await call(method, path, body, code)).status]).toEqual([method, path, 403]);
+    }
+  }
+  expect((await db.execute("SELECT count(*) AS n FROM organization")).rows[0].n).toBe(2);
+  expect((await db.execute("SELECT count(*) AS n FROM member WHERE organizationId = 'farm'")).rows[0].n).toBe(1);
+});
+
+test('a store suggests itself by name to a business that has not added it, and adding it puts it on the list', async () => {
+  await addStore('Conscious Community Co-op');
+  await addStore('Uptown');
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  const suggest = (q: string, code = farm) => json('GET', `/store-names?q=${encodeURIComponent(q)}`, undefined, code);
+  expect(await suggest('c')).toEqual([]);
+  expect(await suggest('co-OP')).toEqual(['Conscious Community Co-op']);
+  expect(await suggest('co-op', 'team')).toEqual([]);
+  expect((await json('POST', '/changes', { changes: [{ id: 's1', kind: 'add', list: 'stores', name: 'conscious community co-op' }] }, farm)).results).toEqual([{ id: 's1', ok: true }]);
+  expect((await json('GET', '/stores?ids=text', undefined, farm)).map((s: { id: string }) => s.id)).toEqual(['1']);
+  expect(await suggest('co-op')).toEqual([]);
+  expect((await call('POST', '/stores', { name: 'UPTOWN' }, farm)).status).toBe(201);
+  expect((await call('POST', '/stores', { name: 'Uptown' }, farm)).status).toBe(409);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(2);
 });

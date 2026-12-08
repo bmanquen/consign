@@ -286,6 +286,44 @@ const sources: Sources = {
     const reply = await authPost('/auth/email-otp/reset-password', { email, otp, password });
     return reply.ok ? session(storage, email, password, old) : { ...reply, token: '' };
   },
+  loadRole: async ([code]) => {
+    if (code === '') return { admin: false };
+    const res = await request(code, '/me');
+    if (res.status === 401) return { admin: false };
+    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+    const body: unknown = await res.json();
+    return { admin: field(body, 'admin') === true };
+  },
+  suggestStores: async ([code, query]) => {
+    if (code === '' || query.length < 2) return { query, names: [] };
+    const body = (await read(code, `/store-names?q=${encodeURIComponent(query)}`)) ?? [];
+    return { query, names: body.filter((n): n is string => typeof n === 'string') };
+  },
+  loadOrgs: async ([code, admin]) => {
+    if (code === '' || !admin) return { orgs: [] };
+    const res = await request(code, '/orgs');
+    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+    const body: unknown = await res.json();
+    const list = (v: unknown) => (Array.isArray(v) ? v : []);
+    const text = (v: unknown, key: string) => String(field(v, key) ?? '');
+    const stores = list(field(body, 'stores')).map((st) => ({ id: text(st, 'id'), name: text(st, 'name') }));
+    return {
+      orgs: list(field(body, 'orgs')).map((o) => {
+        const linked = new Set(list(field(o, 'stores')).map(String));
+        return {
+          id: text(o, 'id'),
+          name: text(o, 'name'),
+          people: list(field(o, 'people')).map((p) => ({ id: text(p, 'id'), email: text(p, 'email'), role: text(p, 'role') })),
+          stores: stores.map((st) => ({ ...st, linked: linked.has(st.id) })),
+        };
+      }),
+    };
+  },
+  createOrg: ([code, name]) => post(code, '/orgs', { name }),
+  addMember: ([code, org, email, role]) => post(code, `/orgs/${encodeURIComponent(org)}/people`, { email, role }),
+  removeMember: ([code, org, id]) => write(code, `/orgs/${encodeURIComponent(org)}/people/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  linkStore: ([code, org, store, on]) =>
+    on ? post(code, `/orgs/${encodeURIComponent(org)}/stores`, { storeId: store }) : write(code, `/orgs/${encodeURIComponent(org)}/stores/${encodeURIComponent(store)}`, { method: 'DELETE' }),
   loadStores: ([code], _kept, storage) => names(code, 'stores', storage),
   loadProducts: ([code], _kept, storage) => names(code, 'products', storage),
   // The device's copy of this store's counts, with its waiting changes on top: sent first, so a reply

@@ -76,14 +76,14 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who)
     // shortcut: a resend after the item was deleted adds it again; keep added IDs if that ever happens.
     // A product's name is taken only within its organization: two farms can both sell "Eggs".
     const [cols, own, args] = list === 'products' ? [', org_id', ' AND org_id = ?3', [id, name, org]] : ['', '', [id, name]];
-    const [res] = await db.batch(
+    const [res, linked] = await db.batch(
       [
         { sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`, args },
         ...(list === 'stores' ? [{ sql: LINK_NAMED, args: [org, name] }] : []),
       ],
       'write',
     );
-    if (res.rowsAffected > 0) return { r: 'applied' };
+    if (res.rowsAffected > 0 || linked?.rowsAffected) return { r: 'applied' };
     // Named as it's stored ("Downtown"), not as typed ("downtown"), so people see which row matches.
     const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}) ORDER BY id = ?1 DESC LIMIT 1`, args });
     const row = same.rows[0];
@@ -316,6 +316,84 @@ async function readClover(token: string, merchantId: string, days: number): Prom
   };
 }
 
+const isEmail = (v: unknown): v is string => typeof v === 'string' && v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+const exists = async (db: Client, table: 'organization' | 'stores', id: string) => (await db.execute({ sql: `SELECT 1 FROM ${table} WHERE id = ?`, args: [id] })).rows.length > 0;
+
+async function orgs(db: Client, method: string, body: Record<string, unknown>, adminEmail: string, id?: string, sub?: string, subId?: string): Promise<Response> {
+  const route = `${method}${id ? ' :id' : ''}${sub ? ` ${sub}` : ''}${subId ? ' :subId' : ''}`;
+  if (id !== undefined && !isKey(id)) return send({ error: INVALID }, 400);
+  if (subId !== undefined && !isKey(subId)) return send({ error: INVALID }, 400);
+  switch (route) {
+    case 'GET': {
+      const [os, people, links, stores] = await db.batch(
+        [
+          'SELECT id, name FROM organization ORDER BY lower(name)',
+          'SELECT m.id, m.organizationId, u.email, m.role FROM member m JOIN user u ON u.id = m.userId ORDER BY u.email',
+          'SELECT org_id, store_id FROM org_stores ORDER BY store_id',
+          'SELECT id, name FROM stores ORDER BY lower(name)',
+        ],
+        'read',
+      );
+      return send({
+        orgs: os.rows.map((o) => ({
+          id: String(o.id),
+          name: String(o.name),
+          people: people.rows.filter((m) => m.organizationId === o.id).map((m) => ({ id: String(m.id), email: String(m.email), role: String(m.role) })),
+          stores: links.rows.filter((l) => l.org_id === o.id).map((l) => String(l.store_id)),
+        })),
+        stores: stores.rows.map((st) => ({ id: String(st.id), name: String(st.name) })),
+      });
+    }
+    case 'POST': {
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name || name.length > 100) return send({ error: 'Enter a name of up to 100 characters.' }, 400);
+      const orgId = crypto.randomUUID();
+      const res = await db.execute({
+        sql: 'INSERT INTO organization (id, name, slug, createdAt) SELECT ?1, ?2, ?1, ?3 WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2))',
+        args: [orgId, name, new Date().toISOString()],
+      });
+      return res.rowsAffected ? send({ ok: true, id: orgId }, 201) : send({ error: taken(name) }, 409);
+    }
+    case 'POST :id people': {
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const { role } = body;
+      if (!isEmail(email) || (role !== 'owner' && role !== 'member')) return send({ error: 'Enter an email address and a role of owner or member.' }, 400);
+      if (!id || !(await exists(db, 'organization', id))) return removed();
+      const now = new Date().toISOString();
+      await db.batch(
+        [
+          { sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?2, ?2, 1, ?3, ?3) ON CONFLICT (email) DO NOTHING', args: [crypto.randomUUID(), email, now] },
+          { sql: 'UPDATE member SET role = ?3 WHERE organizationId = ?1 AND userId = (SELECT id FROM user WHERE email = ?2)', args: [id, email, role] },
+          {
+            sql: `INSERT INTO member (id, organizationId, userId, role, createdAt) SELECT ?1, ?2, u.id, ?4, ?5 FROM user u
+                  WHERE u.email = ?3 AND NOT EXISTS (SELECT 1 FROM member m WHERE m.userId = u.id AND m.organizationId = ?2)`,
+            args: [crypto.randomUUID(), id, email, role, now],
+          },
+        ],
+        'write',
+      );
+      return send({ ok: true });
+    }
+    case 'DELETE :id people :subId': {
+      const person = await db.execute({ sql: 'SELECT u.email FROM member m JOIN user u ON u.id = m.userId WHERE m.id = ? AND m.organizationId = ?', args: [subId ?? '', id ?? ''] });
+      if (person.rows.length && String(person.rows[0].email) === adminEmail.toLowerCase()) return send({ error: 'You can’t remove yourself.' }, 400);
+      await db.execute({ sql: 'DELETE FROM member WHERE id = ? AND organizationId = ?', args: [subId ?? '', id ?? ''] });
+      return send({ ok: true });
+    }
+    case 'POST :id stores': {
+      const storeId = keyOf(body.storeId);
+      if (!storeId) return send({ error: INVALID }, 400);
+      if (!id || !(await exists(db, 'organization', id)) || !(await exists(db, 'stores', storeId))) return removed();
+      await db.execute({ sql: 'INSERT OR IGNORE INTO org_stores VALUES (?, ?)', args: [id, storeId] });
+      return send({ ok: true });
+    }
+    case 'DELETE :id stores :subId':
+      await db.execute({ sql: 'DELETE FROM org_stores WHERE org_id = ? AND store_id = ?', args: [id ?? '', subId ?? ''] });
+      return send({ ok: true });
+  }
+  return send({ error: 'Not found.' }, 404);
+}
+
 export type Server = {
   auth: Auth;
   // The old shared code, still accepted from builds already on phones, as Off By One; unset turns it off.
@@ -376,12 +454,13 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   if (!who) return send({ error: 'Wrong team code.' }, 401);
   const { org } = who;
 
-  const [, list, id, sub] = path.split('/');
+  const [, list, id, sub, subId] = path.split('/');
   const isList = list === 'products' || list === 'stores';
   // Such as `DELETE :list/:id` for DELETE /stores/4.
   const route = `${req.method} ${isList ? ':list' : list}${id ? '/:id' : ''}${sub ? `/${sub}` : ''}`;
   const json = req.method === 'POST' ? await req.json().catch(() => null) : null;
   const body = json !== null && typeof json === 'object' ? json : {};
+  if (list === 'orgs') return who.admin ? orgs(db, req.method, body, server.adminEmail ?? '', id, sub, subId) : send({ error: 'Only the admin can manage businesses.' }, 403);
   const old = new URL(req.url).searchParams.get('ids') !== 'text';
 
   switch (route) {
@@ -398,6 +477,17 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         return send({ error: 'Clover didn’t answer. If it keeps failing, the store needs to open the approve link again.' }, 502);
       }
     }
+    case 'GET me':
+      return send({ admin: who.admin });
+    case 'GET store-names': {
+      const q = (url.searchParams.get('q') ?? '').trim();
+      if (q.length < 2) return send([]);
+      const rs = await db.execute({
+        sql: 'SELECT name FROM stores WHERE instr(lower(name), lower(?1)) > 0 AND id NOT IN (SELECT store_id FROM org_stores WHERE org_id = ?2) ORDER BY name LIMIT 5',
+        args: [q, org],
+      });
+      return send(rs.rows.map((r) => String(r.name)));
+    }
     case 'GET :list':
       return send(await names(db, list === 'stores' ? 'stores' : 'products', old, org));
     // An add from a build already on a phone, which has no ID of its own: the next number.
@@ -407,7 +497,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       if (!name || name.length > 100) return send({ error: 'Enter a name of up to 100 characters.' }, 400);
       const own = list === 'products' ? ' AND org_id = ?3' : '';
-      const [res] = await db.batch(
+      const [res, linked] = await db.batch(
         [
           {
             // Numbers stay unique across organizations; a product's name only within its own.
@@ -421,7 +511,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         ],
         'write',
       );
-      if (res.rowsAffected === 0) {
+      if (res.rowsAffected === 0 && !linked?.rowsAffected) {
         const same = await db.execute({ sql: `SELECT name FROM ${list} WHERE lower(name) = lower(?1)${own} LIMIT 1`, args: own ? [name, list, org] : [name] });
         return send({ error: taken(String(same.rows[0]?.name ?? name)) }, 409);
       }
