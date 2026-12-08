@@ -600,10 +600,13 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "tab-stores"
   clock data
   expect tree missing "open-admin"
+  type "new-stores" "dow"
+  clock +200
   type "new-stores" "down"
+  clock +200
   clock data
   expect tree missing "suggest-Downtown"
-  clock +300
+  clock +100
   clock data
   tap "suggest-Downtown"
   clock data

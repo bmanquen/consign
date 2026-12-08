@@ -577,6 +577,25 @@ test('a vendor sees and changes only its own products, and the old team code is 
   expect((await call('GET', '/products', undefined, farm)).status).toBe(401);
 });
 
+test("linking a store under another store's ID moves nobody's counts", async () => {
+  await addStore('Co-op');
+  await addStore('Uptown');
+  await call('POST', '/products', { name: 'Decaf' });
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
+  await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Eggs' }] }, farm);
+  await call('POST', '/changes', { changes: [{ id: '1', kind: 'add', list: 'stores', name: 'uptown' }] }, farm);
+  await call('POST', '/changes', { changes: [{ id: 't1', kind: 'adjust', storeId: '1', productId: '1', delta: 2 }] });
+  await call('POST', '/changes', { changes: [{ id: 't2', kind: 'adjust', storeId: '1', productId: 'f1', delta: 3 }] }, farm);
+  const counts = await db.execute('SELECT store_id, product_id, count FROM stock ORDER BY product_id');
+  expect(counts.rows.map((r) => [r.store_id, r.product_id, r.count])).toEqual([
+    ['1', '1', 2],
+    ['1', 'f1', 3],
+  ]);
+});
+
 test('a vendor reaches only its own stores; adding or deleting one changes only its own list', async () => {
   await addStore('Co-op');
   await addStore('Uptown');
