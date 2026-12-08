@@ -1,7 +1,7 @@
 // The REST API (src/server/api.ts) on its own, on an in-memory database: `bun test tools/`.
 // The UI tests (app.test.contract) cover the paths the app takes; these cover the server's refusals.
 import { createClient } from '@libsql/client';
-import { beforeEach, expect, test } from 'bun:test';
+import { beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { handle, type Server } from '../src/server/api.ts';
 import { makeAuth } from '../src/server/auth.ts';
 import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
@@ -292,6 +292,39 @@ test('a store owner approves read-only Square access, and only their own browser
   }
   const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, store_id FROM square_connections')).rows.map((r) => Array.from(r));
   expect(rows).toEqual([['M1', 'a1', 'r1', '1']]);
+});
+
+test('an approve link works only as signed, until it expires, and while its store exists', async () => {
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', CLOVER_ENV: '', SQUARE_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const links = await connectLinks();
+  const signature = links.clover.slice(links.clover.lastIndexOf('.') + 1);
+  const flipped = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+  expect((await get(links.clover.replace(signature, flipped))).status).toBe(400);
+  expect((await get(links.clover.replace(/link=1\.\d+/, `link=1.${Date.now() + 365 * 86_400_000}`))).status).toBe(400);
+  try {
+    setSystemTime(new Date(Date.now() + 31 * 86_400_000));
+    expect((await get(links.clover)).status).toBe(400);
+    expect((await get(links.square)).status).toBe(400);
+  } finally {
+    setSystemTime();
+  }
+  const start = await get(links.clover);
+  expect(start.status).toBe(302);
+  const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+  const cookie = start.headers.get('set-cookie')?.split(';')[0] ?? '';
+  const realFetch = globalThis.fetch;
+  const sent: string[] = [];
+  globalThis.fetch = asFetch(async (url) => (sent.push(url), Response.json({})));
+  try {
+    expect((await call('DELETE', '/stores/1', undefined, await admin())).status).toBe(200);
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, cookie)).status).toBe(400);
+    expect((await get(links.square)).status).toBe(400);
+    expect(sent).toEqual([]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  expect((await db.execute('SELECT count(*) AS n FROM clover_connections')).rows[0].n).toBe(0);
 });
 
 test('a store owner approves read-only Clover access, and only their own browser can finish it', async () => {

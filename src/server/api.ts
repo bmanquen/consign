@@ -157,11 +157,13 @@ async function square(req: Request, path: string, db: Client, signing: string): 
   if (q.get('error')) return page('Square access wasn’t approved, so nothing was connected. You can close this page.', 200, clear);
   const { state, link } = stateCookie(req, 'square_state');
   const code = q.get('code');
-  const store = await linkedStore(db, signing, link);
+  const expired = () => page('This approval link expired. Open the approve link again.', 400, clear);
   // The state cookie ties the code to the browser that opened the link (CSRF).
-  if (!code || !state || q.get('state') !== state || !store) return page('This approval link expired. Open the approve link again.', 400, clear);
+  if (!code || !state || q.get('state') !== state) return expired();
   const failed = () => page('Square didn’t accept the approval. Open the approve link again.', 502, clear);
   try {
+    const store = await linkedStore(db, signing, link);
+    if (!store) return expired();
     const res = await fetch(`${host}/oauth2/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -228,11 +230,13 @@ async function clover(req: Request, path: string, db: Client, signing: string): 
   if (q.get('error')) return page('Clover access wasn’t approved, so nothing was connected. You can close this page.', 200, clear);
   const { state, link } = stateCookie(req, 'clover_state');
   const [code, merchantId] = [q.get('code'), q.get('merchant_id')];
-  const store = await linkedStore(db, signing, link);
+  const expired = () => page('This approval link expired. Open the approve link again.', 400, clear);
   // The state cookie ties the code to the browser that opened the link (CSRF).
-  if (!code || !isKey(merchantId) || !state || q.get('state') !== state || !store) return page('This approval link expired. Open the approve link again.', 400, clear);
+  if (!code || !isKey(merchantId) || !state || q.get('state') !== state) return expired();
   const failed = () => page('Clover didn’t accept the approval. Open the approve link again.', 502, clear);
   try {
+    const store = await linkedStore(db, signing, link);
+    if (!store) return expired();
     const t = await cloverPost('/oauth/v2/token', { client_id: appId, client_secret: secret, code });
     if (!t) return failed();
     // merchant_id is only a URL parameter: keep the token under it only if the token opens that merchant.
