@@ -40,6 +40,13 @@ plus a small Expo project that only hosts it:
 
 - `src/server/api.ts`: the REST API handler, shared by `server.ts` (local dev and Exact's tests) and
   Expo Hosting's `/api/*` (`src/app/api/[...path]+api.ts`). `src/server/db.ts` holds the tables both create.
+- `src/sync.ts`: what the app and the server share through exact-sync (`vendor/exact-sync-0.1.0.tgz`, packed from
+  https://github.com/bmanquen/exact-sync until it is on npm): the reads (`defineQuery`), the changes a phone
+  queues (`stock.adjust`, `names.add`, with `defineChange`) and the rules the server applies them by. `app.ts`
+  keeps them in `app:/data/sync.db` with `createSync`; `POST /changes` with a `v` goes to exact-sync's
+  `changesHandler`. Builds from before it still send `POST /adjust` and the old `POST /changes` body, applied by
+  the same rules, so keep both until every phone runs a build with exact-sync. On first launch,
+  `src/oldOutbox.ts` moves changes still waiting in the old `app:/data/outbox.db` into exact-sync under their IDs.
 - `src/app/index+api.ts`, `src/app/[page]+api.ts`: answer `/`, `/products` and `/stores` with Exact's
   `shell.html`. Add a new route in `routes nav` to `PAGES` in `src/server/page.ts` too.
 - `app.config.json`: Expo's config (hosting and EAS). `app.json` is Exact's manifest, not Expo's.

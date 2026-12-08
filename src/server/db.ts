@@ -2,6 +2,7 @@
 import { createClient, type InArgs } from "@libsql/client/web";
 import { getMigrations } from 'better-auth/db/migration';
 import type { Auth } from './auth';
+import { OFF_BY_ONE } from '../sync';
 import { SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type DatabaseConnection, type Dialect, type Driver } from 'kysely';
 
 let client: ReturnType<typeof createClient> | undefined;
@@ -54,8 +55,6 @@ export async function migrate(db: { batch: Client['batch']; execute: Client['exe
 }
 type Client = ReturnType<typeof createClient>;
 
-// The vendor that owned everything before sign-in, and the organization the old team code signs in as.
-export const OFF_BY_ONE = 'offbyone';
 
 // After `migrate`: Better Auth's tables (users, sessions, organizations, members, codes), products owned
 // by an organization, and Off By One owning every product from before, with `adminEmail` as its owner.
