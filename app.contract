@@ -130,6 +130,7 @@ component App
   state storeQuery = ""
   state newProduct = ""
   state newStore = ""
+  state suggestFor = ""
   state addingTo = ""
   state addedName = ""
   state newOrg = ""
@@ -154,7 +155,7 @@ component App
   resource media = exactViewport() as shape Media
   resource host = whichHost() as shape Host else empty()
   resource role = loadRole(code) as shape Role else empty()
-  resource suggested = suggestStores(code, newStore.trim()) as shape Suggested else empty()
+  resource suggested = suggestStores(code, suggestFor) as shape Suggested else empty()
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
   mutation adminSaved as shape Reply refreshes orgList, stores then afterAdmin
   resource page = exactPage() as shape Page
@@ -222,6 +223,8 @@ component App
   derive canUndo = undoShown and not pending(counted) and replyError(counted) == ""
   task hideUndo when undoShown
     after(4000, dismissUndo)
+  task suggestPaused key=newStore.trim()
+    after(300, suggestTyped)
 
   action pull
     refresh role
@@ -234,6 +237,8 @@ component App
   // A background sync wake (app.ts registers one while changes wait): send them, even with no window.
   action outboxDue(tag: string, e: SyncEvent)
     send synced = sendWaiting(code)
+  action suggestTyped
+    suggestFor = newStore.trim()
   action addSuggested(name: string)
     if not pending(added)
       send added = addName(code, "stores", name)

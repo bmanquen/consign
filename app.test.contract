@@ -602,6 +602,9 @@ test "the admin adds a business and a person, who signs in to its stores and add
   expect tree missing "open-admin"
   type "new-stores" "down"
   clock data
+  expect tree missing "suggest-Downtown"
+  clock +300
+  clock data
   tap "suggest-Downtown"
   clock data
   clock +10000
