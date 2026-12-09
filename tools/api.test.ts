@@ -879,8 +879,11 @@ test('a synced store always suggests itself by its exact name, and joining it an
   const hits = await json('GET', '/request-names?q=Market', undefined, farm);
   expect(hits).toHaveLength(5);
   expect(hits[0]).toEqual({ name: 'Market', connected: true });
-  expect((await call('POST', '/requests', { store: 'Market' }, farm)).status).toBe(201);
-  expect((await json('GET', '/requests', undefined, farm)).map((r: { store: string; status: string }) => [r.store, r.status])).toEqual([['Market', 'connected']]);
+  const [open] = await json('GET', '/requests', undefined, farm);
+  const joined = await call('POST', '/requests', { store: 'Market' }, farm);
+  expect(joined.status).toBe(201);
+  expect((await joined.json()).id).toBe(open.id);
+  expect((await json('GET', '/requests', undefined, farm)).map((r: { id: string; store: string; status: string }) => [r.id, r.store, r.status])).toEqual([[open.id, 'Market', 'connected']]);
   expect((await json('GET', '/stores?ids=text', undefined, farm)).map((s: { id: string }) => s.id)).toEqual([market]);
   expect((await call('POST', '/requests', { store: 'Market' }, farm)).status).toBe(409);
 });

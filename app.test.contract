@@ -728,3 +728,5 @@ test "the admin declines with a reason, and the business fixes the request and a
   expect state myRequests.0.status == "requested"
   expect state myRequests.0.ownerPhone == "555-010-9999"
   expect state myRequests.1.reason == "That number rings a fax machine."
+  expect text "request-status-Farm Stand" == "Requested"
+  expect tree missing "request-reason-Farm Stand"

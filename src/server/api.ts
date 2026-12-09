@@ -543,12 +543,14 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
                     WHERE ${unlinked} AND NOT EXISTS (SELECT 1 FROM store_requests WHERE ${asked})`,
               args: [requestId, org, store, String(live.register), storeId, Date.now()],
             },
-            { sql: `UPDATE store_requests SET store = ?3, status = 'connected', store_id = ?5 WHERE ${asked} AND ${unlinked}`, args: [requestId, org, store, String(live.register), storeId, Date.now()] },
+            { sql: `UPDATE store_requests SET store = ?3, status = 'connected', store_id = ?5 WHERE ${asked} AND ${unlinked} RETURNING id`, args: [requestId, org, store, String(live.register), storeId, Date.now()] },
             { sql: "INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE org_id = ? AND store_id = ? AND status = 'connected'", args: [org, storeId] },
           ],
           'write',
         );
-        return inserted.rowsAffected || answered.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already get updates from “${store}”.` }, 409);
+        const [kept] = answered.rows;
+        if (kept) return send({ ok: true, id: String(kept.id) }, 201);
+        return inserted.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already get updates from “${store}”.` }, 409);
       }
       const reachable = (ownerEmail !== '' || ownerPhone !== '') && (ownerEmail === '' || isEmail(ownerEmail)) && (ownerPhone === '' || isPhone(ownerPhone));
       if (!ownerName || ownerName.length > 100 || !reachable || typeof register !== 'string' || !REGISTERS.includes(register)) {
