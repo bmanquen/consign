@@ -23,6 +23,12 @@ style Press
 keyframes menuIn
   from opacity=0 translate="0px -4px" scale=0.97
 
+keyframes fadeIn
+  from opacity=0
+
+keyframes toastIn
+  from opacity=0 translate="0px 16px"
+
 shape Media
   prefersReducedMotion: bool
 
@@ -142,6 +148,10 @@ component App
   state doomedList = ""
   state doomedId = ""
   state doomedName = ""
+  state leavingOrg = ""
+  state leavingOrgName = ""
+  state leavingId = ""
+  state leavingEmail = ""
   // The count being typed; it saves when the field loses focus, as React Native's onBlur does.
   state countId = ""
   state countDraft = ""
@@ -261,8 +271,14 @@ component App
   action addPerson(org: string)
     if personOrg == org and personEmail.trim() != "" and not pending(adminSaved)
       send adminSaved = addMember(code, org, personEmail.trim(), personRole)
-  action removePerson(org: string, id: string)
-    send adminSaved = removeMember(code, org, id)
+  action askRemovePerson(org: string, orgName: string, id: string, who: string)
+    leavingOrg = org
+    leavingOrgName = orgName
+    leavingId = id
+    leavingEmail = who
+    showModal("remove-person")
+  action removePerson
+    send adminSaved = removeMember(code, leavingOrg, leavingId)
   action toggleStore(org: string, store: string, on: bool)
     send adminSaved = linkStore(code, org, store, on)
   action afterAdmin
@@ -484,8 +500,8 @@ component App
                           text `No stores match “${storeQuery}”` color="ink.empty"
               else if e.name == "admin"
                 column navigationKey=`${e.id}` position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand"
-                  header
-                    text "Businesses" role="heading" aria-level=1
+                  header padding="20px max(16px, calc((100% - 55rem) / 2 + 16px)) 12px"
+                    text "Businesses" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong"
                   scroll flex=1 min-height=0
                     column width="100%" max-width="55rem" margin="0px auto" box-sizing="border-box" padding="16px" gap="16px"
                       if not role.admin
@@ -493,29 +509,44 @@ component App
                       else
                         row align-items="center" gap="8px"
                           input value=newOrg input=editNewOrg submit=addOrg maxlength=100 placeholder="New business, e.g. Sheets Farm" aria-label="New business" testId="new-org" flex=1 min-width=0
-                          button press=addOrg testId="add-org"
-                            text "Add"
+                            appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                            ::placeholder
+                              color="ink.muted"
+                          button press=addOrg testId="add-org" appearance="none" min-height="44px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press padding="10px 16px" border="none" border-radius="6px" background-color="brand"
+                            text "Add" font-size="0.875rem" font-weight=600 color="ink.on-brand"
                         if not pending(adminSaved) and replyError(adminSaved) != ""
                           text replyError(adminSaved) role="alert" color="out.ink" testId="admin-error"
                         for o in orgList.orgs key=o.id
                           column testId=`org-${o.name}` gap="8px" padding="12px" border="1px solid" border-color="line" border-radius="12px"
-                            text o.name role="heading" aria-level=2 font-weight=700 overflow-wrap="break-word"
+                            text o.name role="heading" aria-level=2 font-size="1.125rem" font-weight=700 color="ink.strong" overflow-wrap="break-word"
                             for p in o.people key=p.id
                               row align-items="center" gap="8px"
-                                text `${p.email} · ${p.role}` flex=1 min-width=0 overflow-wrap="anywhere"
-                                button press=removePerson(o.id, p.id) destructive=true testId=`remove-${p.email}`
-                                  text "Remove"
-                            row align-items="center" flex-wrap="wrap" gap="8px"
+                                column flex=1 min-width=0
+                                  text p.email font-size="1rem" color="ink" overflow-wrap="anywhere"
+                                  text (p.role == "owner" ? "Owner" : "Member") font-size="0.8125rem" color="ink.muted"
+                                if p.email != email
+                                  button press=askRemovePerson(o.id, o.name, p.id, p.email) aria-label=`Remove ${p.email}` testId=`remove-${p.email}`
+                                    appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" padding="0px 12px" margin-right="-12px" border="none" border-radius="8px" background-color="transparent" flex-shrink=0
+                                    text "Remove" font-size="0.875rem" color="ink.delete"
+                            row align-items="center" gap="8px"
                               input type="email" value=(personOrg == o.id ? personEmail : "") input=editPerson(o.id) submit=addPerson(o.id) placeholder="person@business.com"
-                                aria-label=`Add a person to ${o.name}` autocapitalize="none" autocorrect="off" testId=`email-${o.name}` flex="1 1 12rem" min-width=0
+                                aria-label=`Add a person to ${o.name}` autocapitalize="none" autocorrect="off" testId=`email-${o.name}` flex=1 min-width=0
+                                appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                                ::placeholder
+                                  color="ink.muted"
+                              button press=addPerson(o.id) testId=`add-person-${o.name}` appearance="none" min-height="44px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press padding="10px 16px" border="none" border-radius="6px" background-color="brand" flex-shrink=0
+                                text "Add Person" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+                            row gap="6px"
                               Chip(label="Member", on=(personRole == "member"), press=setRole("member"), id=`member-${o.name}`)
                               Chip(label="Owner", on=(personRole == "owner"), press=setRole("owner"), id=`owner-${o.name}`)
-                              button press=addPerson(o.id) testId=`add-person-${o.name}`
-                                text "Add Person"
-                            text "Sells at" font-size="0.875rem" color="ink.muted"
+                            text "Sells at" font-size="0.875rem" color="ink.muted" margin-top="4px"
                             row flex-wrap="wrap" gap="8px"
                               for st in o.stores key=st.id
-                                Chip(label=st.name, on=st.linked, press=toggleStore(o.id, st.id, not st.linked), id=`link-${o.name}-${st.name}`)
+                                button press=toggleStore(o.id, st.id, not st.linked) aria-pressed=st.linked testId=`link-${o.name}-${st.name}`
+                                  appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box" display="flex" align-items="center" gap="6px" padding="7px 14px"
+                                  border="1px solid" border-color=(st.linked ? "brand" : "line") border-radius="999px" background-color=(st.linked ? "surface.chip" : "surface")
+                                  text (st.linked ? "✓" : "+") aria-hidden=true font-size="0.8125rem" font-weight=700 color=(st.linked ? "brand" : "ink.muted")
+                                  text st.name font-size="0.8125rem" font-weight=600 color=(st.linked ? "brand" : "ink.muted")
               else
                 column navigationKey=`${e.id}` navigationBar=(android ? "none" : "auto") position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand"
                   // The route's first child, so on iOS it is the platform's navigation bar with a large title.
@@ -553,9 +584,10 @@ component App
                               text currentName font-size="1.0625rem" font-weight=700 color="ink.strong"
                                 line-clamp=2 overflow-wrap="break-word" testId="store-name"
                             image "symbol:chooser" aria-hidden=true color="brand"
-                          row gap="6px"
-                            Chip(label=`All ${stock.lines.length}`, on=(not needsOnly), press=showRestock(false), id="filter-all")
-                            Chip(label=`Needs restock ${restock.length}`, on=needsOnly, press=showRestock(true), id="filter-restock")
+                          if stock.lines.length > 0
+                            row gap="6px"
+                              Chip(label=`All ${stock.lines.length}`, on=(not needsOnly), press=showRestock(false), id="filter-all")
+                              Chip(label=`Needs restock ${restock.length}`, on=needsOnly, press=showRestock(true), id="filter-restock")
                         if stock.store != current
                           column padding="24px" align-items="center"
                             progress aria-label="Loading" testId="loading"
@@ -598,6 +630,7 @@ component App
                         if canUndo
                           row role="status" testId="undo-toast" font-size="min(-exact-body, 20px)" position="absolute" left="16px" right="16px" bottom="16px" align-items="center" gap="12px"
                             padding="12px 14px" border-radius="14px" background-color="toast.fill"
+                            animation=(media.prefersReducedMotion ? "fadeIn 200ms ease-out" : "toastIn 200ms cubic-bezier(0.23, 1, 0.32, 1)")
                             text `${undoName} set to ${undoCount}` color="toast.ink" font-size="0.875em" flex=1 min-width=0 line-clamp=2
                             button press=undo testId="undo" appearance="none" -exact-hover-effect="highlight" class=Press border="none" background-color="transparent" padding=0
                               text "Undo" color="toast.action" font-weight=700 font-size="0.875em"
@@ -619,6 +652,7 @@ component App
                           font-size="0.875rem" color="out.ink" padding="8px 16px" border-bottom="1px solid" border-bottom-color="line.list"
                       if t.name == "stores" and suggested.query == newStore.trim() and suggested.names.length > 0
                         row align-items="center" flex-wrap="wrap" gap="8px" padding="8px 16px" border-bottom="1px solid" border-bottom-color="line.list" testId="suggestions"
+                          animation=(media.prefersReducedMotion ? "none" : "fadeIn 150ms cubic-bezier(0.23, 1, 0.32, 1)")
                           text "Already in Consign:" font-size="0.875rem" color="ink.muted"
                           for n in suggested.names key=n
                             Chip(label=n, on=false, press=addSuggested(n), id=`suggest-${n}`)
@@ -627,9 +661,9 @@ component App
                           for it in (t.name == "products" ? products.items : stores.items) key=it.id
                             row testId=`${t.name}-${it.id}` align-items="center" flex-wrap="wrap" column-gap="8px" padding="12px 16px" border-bottom="1px solid" border-bottom-color="line.list"
                               text it.name font-size="1rem" color="ink" flex="1 1 8rem" min-width=0 overflow-wrap="break-word"
-                              button press=askRemove(t.name, it.id, it.name) aria-label=`Delete ${it.name}` testId=`${t.name}-${it.id}-delete`
+                              button press=askRemove(t.name, it.id, it.name) aria-label=`${t.name == "stores" ? "Remove" : "Delete"} ${it.name}` testId=`${t.name}-${it.id}-delete`
                                 appearance="none" -exact-hover-effect="highlight" class=Press margin-left="auto" border="none" background-color="transparent" padding=0
-                                text "Delete" font-size="0.875rem" color="ink.delete"
+                                text (t.name == "stores" ? "Remove" : "Delete") font-size="0.875rem" color="ink.delete"
                       else
                         // On a phone, a row swipes left to Delete, as in Mail; it still asks before it deletes.
                         list appearance="auto" listStyle="plain" flex=1 min-height=0
@@ -639,11 +673,12 @@ component App
                                 text it.name overflow-wrap="break-word"
                       // Under the stores, out of the way: rarely used, but Apple requires it in the app.
                       if t.name == "stores" and role.admin
-                        row padding="12px 16px" border-top="1px solid" border-top-color="line.list"
-                          button press=openAdmin testId="open-admin" min-height="44px"
-                            text "Businesses"
+                        button press=openAdmin testId="open-admin" appearance="none" -exact-hover-effect="highlight" class=Press min-height="48px" box-sizing="border-box"
+                          display="flex" align-items="center" gap="8px" padding="0px 16px" text-align="left" border="none" border-top="1px solid" border-top-color="line.list" background-color="transparent"
+                          text "Businesses" font-size="1rem" font-weight=600 color="brand" flex=1
+                          text "Add people and choose their stores ›" font-size="0.8125rem" color="ink.muted"
                       if t.name == "stores" and email != ""
-                        row padding="12px 16px" border-top="1px solid" border-top-color="line.list"
+                        row align-items="center" padding="4px 16px" border-top="1px solid" border-top-color="line.list"
                           text `Signed in as ${email}` font-size="0.875rem" color="ink.muted" flex=1 min-width=0 overflow-wrap="break-word" testId="signed-in-as"
                           button press=askDelete testId="delete-account" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px"
                             padding="0px 12px" margin-right="-12px" border="none" border-radius="8px" background-color="transparent"
@@ -720,6 +755,8 @@ component App
                     display="flex" align-items="center" justify-content="center"
                     border="none" border-radius="6px" background-color="brand"
                     text "Set Password and Sign In" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+            if signInError != ""
+              text signInError font-size="0.875rem" color="ink.delete" role="alert" margin-top="12px" testId="sign-in-error"
             if resetting
               button press=endReset testId="back-to-sign-in" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
                 margin="4px -12px 0px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
@@ -732,8 +769,6 @@ component App
               button press=cancelUpgrade testId="cancel-upgrade" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
                 margin="0px -12px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
                 text "Not now" font-size="0.875rem" font-weight=500 color="brand"
-            if signInError != ""
-              text signInError font-size="0.875rem" color="ink.delete" margin-top="12px" testId="sign-in-error"
       // The web's store picker: a dropdown as wide as the store button (the content column's 55rem less
       // its 16 px padding each side; Exact has no anchor-size()), anchored under it (popovertarget),
       // closed by Escape or a click elsewhere. A phone uses the pick route's sheet instead.
@@ -765,12 +800,18 @@ component App
               text `No stores match “${storeQuery}”` color="ink.empty" padding="12px"
       // React Native asks with Alert.alert (iOS) or the browser's confirm() (web): this question, Cancel and Delete.
       // The text line makes it an alert: without one it is a chooser, which Android does not show.
-      dialog id="remove" role="alertdialog" aria-label=`Delete ${doomedName} and its stock counts?`
-        text "This can’t be undone."
+      dialog id="remove" role="alertdialog" aria-label=(doomedList == "stores" ? `Remove ${doomedName} from your stores?` : `Delete ${doomedName} and its stock counts?`)
+        text (doomedList == "stores" ? "Other businesses that sell there keep it and its counts. If none do, it’s deleted with its counts." : "This can’t be undone.")
         button commandfor="remove" command="close" testId="remove-cancel"
           text "Cancel"
         button press=remove destructive=true commandfor="remove" command="close" testId="remove-confirm"
-          text "Delete"
+          text (doomedList == "stores" ? "Remove" : "Delete")
+      dialog id="remove-person" role="alertdialog" aria-label=`Remove ${leavingEmail} from ${leavingOrgName}?`
+        text "They’ll be signed out and lose access to this business’s stores and products."
+        button commandfor="remove-person" command="close" testId="remove-person-cancel"
+          text "Cancel"
+        button press=removePerson destructive=true commandfor="remove-person" command="close" testId="remove-person-confirm"
+          text "Remove"
       dialog id="sign-out" role="alertdialog" aria-label="Sign out of this device?"
         // Taps not yet on the server are lost with the device's copy, so say how many.
         text (stock.waiting == 1 ? "1 change on this device hasn’t reached the server yet and will be lost."
