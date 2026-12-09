@@ -325,6 +325,10 @@ async function readClover(token: string, merchantId: string, days: number): Prom
 }
 
 const isEmail = (v: unknown): v is string => typeof v === 'string' && v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+const REGISTERS = ['square', 'clover', 'lightspeed', 'other', 'unsure'];
+const STATUSES = ['requested', 'link_sent', 'connected', 'declined', 'manual'];
+const OPEN = "status IN ('requested', 'link_sent')";
+const ADMIN_QUEUE = 'Only the admin can see and answer store requests.';
 const exists = async (db: Client, table: 'organization' | 'stores', id: string) => (await db.execute({ sql: `SELECT 1 FROM ${table} WHERE id = ?`, args: [id] })).rows.length > 0;
 
 async function orgs(db: Client, method: string, body: Record<string, unknown>, adminEmail: string, id?: string, sub?: string, subId?: string): Promise<Response> {
@@ -492,6 +496,79 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     }
     case 'GET me':
       return send({ admin: who.admin });
+    case 'GET requests': {
+      const rs = await db.execute({
+        sql: 'SELECT id, store, owner_name, owner_email, register, status, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
+        args: [org],
+      });
+      return send(rs.rows.map((r) => ({ id: String(r.id), store: String(r.store), ownerName: String(r.owner_name), ownerEmail: String(r.owner_email), register: String(r.register), status: String(r.status), at: Number(r.at) })));
+    }
+    case 'POST requests': {
+      const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+      const [store, ownerName, ownerEmail, { register }] = [text(body.store), text(body.ownerName), text(body.ownerEmail).toLowerCase(), body];
+      if (!store || store.length > 100 || !ownerName || ownerName.length > 100 || !isEmail(ownerEmail) || typeof register !== 'string' || !REGISTERS.includes(register)) {
+        return send({ error: 'Enter the store’s name, its owner’s name and email, and its register.' }, 400);
+      }
+      const requestId = crypto.randomUUID();
+      const res = await db.execute({
+        sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7
+              WHERE NOT EXISTS (SELECT 1 FROM store_requests WHERE org_id = ?2 AND lower(store) = lower(?3) AND ${OPEN})`,
+        args: [requestId, org, store, ownerName, ownerEmail, register, Date.now()],
+      });
+      return res.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already asked for “${store}”.` }, 409);
+    }
+    case 'GET queue': {
+      if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
+      const rs = await db.execute(
+        `SELECT r.id, coalesce(o.name, '') AS org_name, r.store, r.owner_name, r.owner_email, r.register, r.status, r.at,
+           coalesce((SELECT s.id FROM stores s WHERE s.id = r.store_id), (SELECT s.id FROM stores s WHERE lower(s.name) = lower(r.store) ORDER BY s.id LIMIT 1)) AS live
+         FROM store_requests r LEFT JOIN organization o ON o.id = r.org_id
+         ORDER BY r.${OPEN} DESC, r.at DESC, r.rowid DESC`,
+      );
+      return send(
+        rs.rows.map((r) => {
+          const link = r.live === null ? '' : encodeURIComponent(makeLink(signing, String(r.live)));
+          return {
+            id: String(r.id),
+            orgName: String(r.org_name),
+            store: String(r.store),
+            ownerName: String(r.owner_name),
+            ownerEmail: String(r.owner_email),
+            register: String(r.register),
+            status: String(r.status),
+            at: Number(r.at),
+            links: { square: link && `/square/connect?link=${link}`, clover: link && `/clover/connect?link=${link}` },
+          };
+        }),
+      );
+    }
+    case 'POST queue/:id': {
+      if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
+      const { status } = body;
+      if (!isKey(id) || typeof status !== 'string' || !STATUSES.includes(status)) return send({ error: INVALID }, 400);
+      const asked = await db.execute({ sql: 'SELECT store FROM store_requests WHERE id = ?', args: [id] });
+      if (!asked.rows.length) return removed();
+      const name = String(asked.rows[0].store);
+      const own = '(SELECT store_id FROM store_requests WHERE id = ?1)';
+      const named = `coalesce((SELECT id FROM stores WHERE id = ${own}), (SELECT id FROM stores WHERE lower(name) = lower(?2) ORDER BY id LIMIT 1))`;
+      const needsStore = status === 'link_sent' || status === 'connected' || status === 'manual';
+      await db.batch(
+        [
+          ...(needsStore
+            ? [
+                { sql: `INSERT INTO stores (id, name) SELECT ?3, ?2 WHERE ${named} IS NULL`, args: [id, name, crypto.randomUUID()] },
+                { sql: `UPDATE store_requests SET store_id = ${named} WHERE id = ?1`, args: [id, name] },
+              ]
+            : []),
+          ...(status === 'connected' || status === 'manual'
+            ? [{ sql: 'INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE id = ? AND store_id IS NOT NULL', args: [id] }]
+            : []),
+          { sql: 'UPDATE store_requests SET status = ? WHERE id = ?', args: [status, id] },
+        ],
+        'write',
+      );
+      return send({ ok: true });
+    }
     case 'GET store-names': {
       const q = (url.searchParams.get('q') ?? '').trim();
       if (q.length < 2) return send([]);

@@ -630,3 +630,47 @@ test "the admin adds a business and a person, who signs in to its stores and add
   clock +10000
   clock data
   expect state stores.items.length == 2
+
+test "a business asks for a store, which the admin marks connected from the queue"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-stores"
+  clock data
+  tap "open-requests"
+  clock settle
+  type "ask-store" "Green Co-op"
+  type "ask-owner" "Pat Owner"
+  type "ask-email" "pat@coop.example"
+  tap "register-clover"
+  tap "send-request"
+  clock data
+  expect state askStore == ""
+  expect text "request-status-Green Co-op" == "Requested"
+  type "ask-store" "green co-op"
+  type "ask-owner" "Pat Owner"
+  type "ask-email" "pat@coop.example"
+  tap "send-request"
+  clock data
+  expect text "request-error" == "You already asked for “green co-op”."
+  tap "tab-stores"
+  clock settle
+  tap "open-admin"
+  clock settle
+  clock data
+  expect text "queue-status-Off By One-Green Co-op" == "Requested"
+  expect tree missing "copy-square-Off By One-Green Co-op"
+  tap "mark-link_sent-Off By One-Green Co-op"
+  clock data
+  expect text "queue-status-Off By One-Green Co-op" == "Link sent"
+  tap "copy-clover-Off By One-Green Co-op"
+  clock data
+  expect text "copy-clover-Off By One-Green Co-op" == "Clover link copied"
+  expect state stores.items.length == 0
+  tap "mark-connected-Off By One-Green Co-op"
+  clock data
+  expect text "queue-status-Off By One-Green Co-op" == "Connected"
+  expect state stores.items.length == 1
+  expect state stores.items.0.name == "Green Co-op"
