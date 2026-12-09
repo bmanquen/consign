@@ -641,11 +641,14 @@ test "a business asks for a store, which the admin marks connected from the queu
   clock data
   tap "open-requests"
   clock settle
+  expect tree missing "ask-owner"
   type "ask-store" "Green Co-op"
   type "ask-owner" "Pat Owner"
+  expect text "ask-missing" == "Add the owner’s name and an email or phone number."
   type "ask-email" "pat@coop.example"
   type "ask-phone" "555-010-2030"
   type "ask-register" "clover"
+  expect tree missing "ask-missing"
   tap "send-request"
   clock data
   expect state askStore == ""
@@ -658,15 +661,18 @@ test "a business asks for a store, which the admin marks connected from the queu
   expect text "request-error" == "You already asked for “green co-op”."
   tap "tab-stores"
   clock settle
-  tap "open-admin"
+  expect text "queue-count" == "1 waiting"
+  tap "open-queue"
   clock settle
   clock data
   expect text "queue-status-Off By One-Green Co-op" == "Requested"
-  expect text "queue-owner-Off By One-Green Co-op" == "Pat Owner · pat@coop.example · 555-010-2030"
+  expect text "queue-email-Off By One-Green Co-op" == "pat@coop.example"
+  expect text "queue-phone-Off By One-Green Co-op" == "555-010-2030"
   expect tree missing "copy-square-Off By One-Green Co-op"
   tap "mark-link_sent-Off By One-Green Co-op"
   clock data
   expect text "queue-status-Off By One-Green Co-op" == "Link sent"
+  expect tree missing "copy-square-Off By One-Green Co-op"
   tap "copy-clover-Off By One-Green Co-op"
   clock data
   expect text "copy-clover-Off By One-Green Co-op" == "Copied"

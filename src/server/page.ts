@@ -1,6 +1,6 @@
 // Expo Hosting sends page URLs to its worker, not to public/'s HTML files, so these routes answer with
 // the Exact app's shell (public/shell.html, from scripts/build-web.sh); its client draws the tab from the URL.
-const PAGES = ['products', 'stores', 'admin', 'requests'];
+const PAGES = ['products', 'stores', 'admin', 'requests', 'queue'];
 
 export async function GET(request: Request) {
   const page = new URL(request.url).pathname.replace(/^\/|\/$/g, '');
