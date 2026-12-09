@@ -331,6 +331,7 @@ const sources: Sources = {
       ownerPhone: text(r, 'ownerPhone'),
       register: text(r, 'register'),
       status: text(r, 'status'),
+      reason: text(r, 'reason'),
       at: Number(field(r, 'at') ?? 0),
     }));
   },
@@ -347,6 +348,7 @@ const sources: Sources = {
       ownerPhone: text(r, 'ownerPhone'),
       register: text(r, 'register'),
       status: text(r, 'status'),
+      reason: text(r, 'reason'),
       at: Number(field(r, 'at') ?? 0),
       square: absolute(field(field(r, 'links'), 'square')),
       clover: absolute(field(field(r, 'links'), 'clover')),
@@ -358,7 +360,7 @@ const sources: Sources = {
     return { query, names: body.map((h) => ({ name: String(field(h, 'name') ?? ''), connected: field(h, 'connected') === true })) };
   },
   sendRequest: ([code, store, ownerName, ownerEmail, ownerPhone, register]) => post(code, '/requests', { store, ownerName, ownerEmail, ownerPhone, register }),
-  answerRequest: ([code, id, status]) => post(code, `/queue/${encodeURIComponent(id)}`, { status }),
+  answerRequest: ([code, id, status, reason]) => post(code, `/queue/${encodeURIComponent(id)}`, { status, reason }),
   copyText: async ([text]) => {
     try {
       await writeText(text);

@@ -559,9 +559,9 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "sign-in"
   clock data
   clock settle
-  tap "tab-stores"
+  tap "tab-admin"
   clock data
-  tap "open-admin"
+  tap "open-businesses"
   clock settle
   clock data
   expect tree missing "remove-admin@example.com"
@@ -614,9 +614,9 @@ test "the admin adds a business and a person, who signs in to its stores and add
   expect state products.items.length == 0
   expect state stores.items.length == 1
   expect text "store-name" == "Airport"
+  expect tree missing "tab-admin"
   tap "tab-stores"
   clock data
-  expect tree missing "open-admin"
   type "new-stores" "dow"
   clock +200
   type "new-stores" "down"
@@ -631,7 +631,7 @@ test "the admin adds a business and a person, who signs in to its stores and add
   clock data
   expect state stores.items.length == 2
 
-test "a business asks for a store, which the admin marks connected from the queue"
+test "a business asks for a store, which the admin marks synced from the Admin tab"
   type "email" "admin@example.com"
   type "password" "test-password"
   tap "sign-in"
@@ -659,9 +659,10 @@ test "a business asks for a store, which the admin marks connected from the queu
   tap "send-request"
   clock data
   expect text "request-error" == "You already asked for “green co-op”."
-  tap "tab-stores"
+  tap "tab-admin"
   clock settle
-  expect text "queue-count" == "1 waiting"
+  clock data
+  expect text "open-queue-count" == "1 waiting"
   tap "open-queue"
   clock settle
   clock data
@@ -679,6 +680,51 @@ test "a business asks for a store, which the admin marks connected from the queu
   expect state stores.items.length == 0
   tap "mark-connected-Off By One-Green Co-op"
   clock data
-  expect text "queue-status-Off By One-Green Co-op" == "Connected"
+  expect text "queue-status-Off By One-Green Co-op" == "Synced"
   expect state stores.items.length == 1
   expect state stores.items.0.name == "Green Co-op"
+
+test "the admin declines with a reason, and the business fixes the request and asks again"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-stores"
+  clock data
+  tap "open-requests"
+  clock settle
+  type "ask-store" "Farm Stand"
+  type "ask-owner" "Sam"
+  type "ask-phone" "555-010-2030"
+  tap "send-request"
+  clock data
+  tap "tab-admin"
+  clock settle
+  clock data
+  tap "open-queue"
+  clock settle
+  clock data
+  tap "mark-declined-Off By One-Farm Stand"
+  clock settle
+  type "decline-reason" "That number rings a fax machine."
+  tap "decline-confirm"
+  clock data
+  expect text "queue-status-Off By One-Farm Stand" == "Declined"
+  expect text "queue-reason-Off By One-Farm Stand" == "Why: That number rings a fax machine."
+  tap "tab-stores"
+  clock settle
+  clock data
+  expect text "request-status-Farm Stand" == "Declined"
+  expect text "request-reason-Farm Stand" == "That number rings a fax machine."
+  tap "ask-again-Farm Stand"
+  expect state askStore == "Farm Stand"
+  expect state askOwner == "Sam"
+  expect state askPhone == "555-010-2030"
+  type "ask-phone" "555-010-9999"
+  tap "send-request"
+  clock data
+  expect state myRequests.length == 2
+  expect state myRequests.0.status == "requested"
+  expect state myRequests.0.ownerPhone == "555-010-9999"
+  expect state myRequests.1.reason == "That number rings a fax machine."

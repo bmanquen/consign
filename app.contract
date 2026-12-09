@@ -11,9 +11,10 @@ routes nav
     pick "/pick"
   tab products "/products"
   tab stores "/stores"
-    admin "/admin"
     requests "/requests"
+  tab admin "/admin"
     queue "/queue"
+    businesses "/businesses"
 
 // Every painted button: a slight press, so a tap feels heard (the hover wash is Exact's).
 style Press
@@ -33,6 +34,7 @@ keyframes toastIn
 
 shape Media
   prefersReducedMotion: bool
+  width: number
 
 shape Item
   id: string
@@ -102,6 +104,7 @@ shape StoreRequest
   ownerPhone: string
   register: string
   status: string
+  reason: string
   at: number
 
 shape NameHit
@@ -121,6 +124,7 @@ shape QueueItem
   ownerPhone: string
   register: string
   status: string
+  reason: string
   at: number
   square: string
   clover: string
@@ -144,8 +148,10 @@ shape Session
 fn replyError(r: option<Reply>): string = match r { case some(x) => x.error, case none => "" }
 fn registerLabel(r: string): string = r == "square" ? "Square" : r == "clover" ? "Clover" : r == "lightspeed" ? "Lightspeed" : r == "other" ? "Another register" : "Register not known"
 fn requestHint(s: string): string = s == "link_sent" ? "Waiting for the owner to approve" : s == "connected" ? "In your stores" : s == "manual" ? "In your stores, counted by hand" : s == "declined" ? "Not added" : "We’ll contact the owner"
+fn tabLabel(t: string): string = t == "stock" ? "Stock" : t == "products" ? "Products" : t == "admin" ? "Admin" : "Stores"
+fn tabSymbol(t: string): string = t == "stock" ? "symbol:package" : t == "products" ? "symbol:list" : t == "admin" ? "symbol:settings" : "symbol:icon.storefront"
 fn isOpen(s: string): bool = s == "requested" or s == "link_sent"
-fn statusLabel(s: string): string = s == "link_sent" ? "Link sent" : s == "connected" ? "Connected" : s == "manual" ? "Counted by hand" : s == "declined" ? "Declined" : "Requested"
+fn statusLabel(s: string): string = s == "link_sent" ? "Link sent" : s == "connected" ? "Synced" : s == "manual" ? "Counted by hand" : s == "declined" ? "Declined" : "Requested"
 // At or below this count a product needs restocking.
 fn isLow(n: number): bool = n <= 3
 
@@ -187,6 +193,10 @@ component App
   state askFor = ""
   state askRegister = "unsure"
   state copiedLink = ""
+  state declineId = ""
+  state declineStore = ""
+  state declineOrg = ""
+  state declineReason = ""
   // Which kind of save the person made last, so the status speaks for that one.
   state lastWrite = ""
   state doomedList = ""
@@ -214,7 +224,7 @@ component App
   mutation adminSaved as shape Reply refreshes orgList, stores then afterAdmin
   resource myRequests = loadRequests(code) when top(nav).name == "requests" as shape StoreRequest[] else empty()
   resource askSuggested = suggestRequestNames(code, askFor) when top(nav).name == "requests" as shape RequestNames else empty()
-  resource queue = loadQueue(code) when role.admin and (top(nav).name == "queue" or nav.tab == "stores") as shape QueueItem[] else empty()
+  resource queue = loadQueue(code) when role.admin and nav.tab == "admin" as shape QueueItem[] else empty()
   mutation requested as shape Reply refreshes myRequests, queue then afterRequest
   mutation answered as shape Reply refreshes queue, orgList, stores
   mutation copied as shape Reply
@@ -292,6 +302,8 @@ component App
   derive askChips = askHits.filter(h => h.name.toLowerCase() != askStore.trim().toLowerCase())
   derive waitingRequests = queue.filter(q => isOpen(q.status))
   derive doneRequests = queue.filter(q => not isOpen(q.status))
+  derive shownTabs = nav.tabs.filter(x => x.name != "admin" or role.admin)
+  derive stackedTabs = shownTabs.length > 3 and media.width < 560
   derive askReady = askStore.trim().length >= 2
   derive askCanSend = askStore.trim() != "" and (askConnected or (askOwner.trim() != "" and (askEmail.trim() != "" or askPhone.trim() != "")))
 
@@ -317,8 +329,8 @@ component App
       addingTo = "stores"
       addedName = name
       newStore = name
-  action openAdmin
-    nav = push(nav, "/admin")
+  action openBusinesses
+    nav = push(nav, "/businesses")
   action editNewOrg(v: string)
     newOrg = v
   action addOrg
@@ -378,7 +390,25 @@ component App
       askFor = ""
       askRegister = "unsure"
   action answer(id: string, status: string)
-    send answered = answerRequest(code, id, status)
+    send answered = answerRequest(code, id, status, "")
+  action askDecline(id: string, store: string, org: string)
+    declineId = id
+    declineStore = store
+    declineOrg = org
+    declineReason = ""
+    showModal("decline")
+  action editDeclineReason(v: string)
+    declineReason = v
+  action decline
+    if declineReason.trim() != ""
+      send answered = answerRequest(code, declineId, "declined", declineReason.trim())
+  action askAgain(q: StoreRequest)
+    askStore = q.store
+    askFor = q.store
+    askOwner = q.ownerName
+    askEmail = q.ownerEmail
+    askPhone = q.ownerPhone
+    askRegister = q.register
   action copyLink(url: string)
     send copied = copyText(url)
     copiedLink = url
@@ -562,7 +592,7 @@ component App
       display="flex" flex-direction="column" color-scheme="light" background-color="surface" status-bar-style=(android ? "dark-content" : "auto")
       // The tabs stay in the tree while signed out, hidden, so the routes keep their panels.
       column flex=1 min-height=0 position="relative" display=(signedIn ? "flex" : "none")
-        for t in nav.tabs key=t.name
+        for t in nav.tabs.filter(x => x.name != "admin" or role.admin or nav.tab == "admin") key=t.name
           column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
             for e in t.stack key=e.id
               if e.name == "pick"
@@ -595,7 +625,7 @@ component App
                       if storeMatches.length == 0
                         row
                           text `No stores match “${storeQuery}”` color="ink.empty"
-              else if e.name == "admin"
+              else if e.name == "businesses"
                 column navigationKey=`${e.id}` position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand"
                   header padding="20px max(16px, calc((100% - 55rem) / 2 + 16px)) 12px"
                     text "Businesses" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong"
@@ -660,7 +690,7 @@ component App
                         if waitingRequests.length == 0 and not pending(queue)
                           text "No requests waiting. New ones show up here." font-size="0.9375rem" color="ink.muted" padding="8px 0px" testId="queue-empty"
                         for q in waitingRequests key=q.id
-                          QueueCard(q=q, copied=copiedLink, copyDone=(not pending(copied) and replyError(copied) == ""), mark=answer, copy=copyLink)
+                          QueueCard(q=q, copied=copiedLink, copyDone=(not pending(copied) and replyError(copied) == ""), mark=answer, decline=askDecline(q.id, q.store, q.orgName), copy=copyLink)
                         if doneRequests.length > 0
                           column gap="0px" margin-top="16px"
                             text "Answered" role="heading" aria-level=2 font-size="0.8125rem" font-weight=600 color="ink.muted" text-transform="uppercase" letter-spacing="0.04em" padding-bottom="6px"
@@ -668,30 +698,39 @@ component App
                               row testId=`queue-${q.orgName}-${q.store}` align-items="center" gap="12px" padding="10px 0px" border-bottom="1px solid" border-bottom-color="line.list"
                                 column flex=1 min-width=0 gap="2px"
                                   text q.store font-size="0.9375rem" font-weight=600 color="ink" overflow-wrap="break-word"
-                                  text (q.ownerName == "" ? `${q.orgName} · joined a connected store` : `${q.orgName} · ${registerLabel(q.register)}`) font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
+                                  text (q.ownerName == "" ? `${q.orgName} · joined a synced store` : `${q.orgName} · ${registerLabel(q.register)}`) font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
+                                  if q.reason != ""
+                                    text `Why: ${q.reason}` testId=`queue-reason-${q.orgName}-${q.store}` font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
                                 text statusLabel(q.status) testId=`queue-status-${q.orgName}-${q.store}` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0
                                   color=(q.status == "declined" ? "out.ink" : "brand") background-color=(q.status == "declined" ? "out.fill" : "surface.chip")
               else if e.name == "requests"
                 column navigationKey=`${e.id}` position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand"
                   header padding="20px max(16px, calc((100% - 55rem) / 2 + 16px)) 12px"
-                    text "Connect a Store" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong"
+                    text "Sync a Store" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong"
                   scroll flex=1 min-height=0
                     column width="100%" max-width="40rem" margin="0px auto" box-sizing="border-box" padding="8px 16px 32px" gap="24px"
                       if myRequests.length > 0
                         column gap="0px"
                           text "Your requests" role="heading" aria-level=2 font-size="0.8125rem" font-weight=600 color="ink.muted" text-transform="uppercase" letter-spacing="0.04em" padding-bottom="6px"
                           for q in myRequests key=q.id
-                            row testId=`request-${q.store}` align-items="center" gap="12px" padding="12px 0px" border-bottom="1px solid" border-bottom-color="line.list"
-                              column flex=1 min-width=0 gap="2px"
-                                text q.store font-size="1rem" font-weight=600 color="ink.strong" overflow-wrap="break-word"
-                                text requestHint(q.status) font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
-                              text statusLabel(q.status) testId=`request-status-${q.store}` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0
-                                color=(q.status == "declined" ? "out.ink" : isOpen(q.status) ? "low.ink" : "brand")
-                                background-color=(q.status == "declined" ? "out.fill" : isOpen(q.status) ? "low.fill" : "surface.chip")
+                            column testId=`request-${q.store}` gap="8px" padding="12px 0px" border-bottom="1px solid" border-bottom-color="line.list"
+                              row align-items="center" gap="12px"
+                                column flex=1 min-width=0 gap="2px"
+                                  text q.store font-size="1rem" font-weight=600 color="ink.strong" overflow-wrap="break-word"
+                                  text requestHint(q.status) font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
+                                text statusLabel(q.status) testId=`request-status-${q.store}` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0
+                                  color=(q.status == "declined" ? "out.ink" : isOpen(q.status) ? "low.ink" : "brand")
+                                  background-color=(q.status == "declined" ? "out.fill" : isOpen(q.status) ? "low.fill" : "surface.chip")
+                              if q.reason != ""
+                                column gap="4px" padding="10px 12px" border-radius="8px" background-color="surface.tint"
+                                  text q.reason testId=`request-reason-${q.store}` font-size="0.875rem" color="ink" overflow-wrap="break-word"
+                                  button press=askAgain(q) testId=`ask-again-${q.store}` appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
+                                    align-self="flex-start" margin="0px -12px -10px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
+                                    text "Fix and Ask Again" font-size="0.875rem" font-weight=600 color="brand"
                       column gap="16px"
                         column gap="6px"
-                          text (myRequests.length > 0 ? "Connect another store" : "Which store do you sell at?") role="heading" aria-level=2 font-size="1.125rem" font-weight=700 color="ink.strong"
-                          text "When a store’s register is connected, its sales reach Consign without counting by hand." font-size="0.875rem" color="ink.muted"
+                          text (myRequests.length > 0 ? "Sync another store" : "Which store do you sell at?") role="heading" aria-level=2 font-size="1.125rem" font-weight=700 color="ink.strong"
+                          text "When a store is synced, its sales reach Consign without counting by hand." font-size="0.875rem" color="ink.muted"
                         column gap="0px"
                           input type="search" value=askStore input=editAskStore maxlength=100 placeholder="Search or type a store name" aria-label="Store name" autocomplete="off" testId="ask-store" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
                             ::placeholder
@@ -706,17 +745,17 @@ component App
                                   image "symbol:icon.storefront" aria-hidden=true color="ink.muted"
                                   text h.name font-size="1rem" color="ink" flex=1 min-width=0 overflow-wrap="break-word"
                                   if h.connected
-                                    text "Connected" font-size="0.75rem" font-weight=600 color="brand" flex-shrink=0
+                                    text "Synced" font-size="0.75rem" font-weight=600 color="brand" flex-shrink=0
                         if askReady and askConnected
                           row gap="10px" align-items="flex-start" padding="14px" border-radius="12px" background-color="surface.tint" testId="ask-connected"
                             animation=(media.prefersReducedMotion ? "none" : "fadeIn 150ms cubic-bezier(0.23, 1, 0.32, 1)")
                             image "symbol:checkmark" aria-hidden=true color="brand"
-                            text `${askStore.trim()}’s register is already connected. Connect now and it’s added to your stores.` font-size="0.9375rem" color="ink" flex=1 min-width=0
+                            text `${askStore.trim()} is already synced. Add it and its sales show up in your stores.` font-size="0.9375rem" color="ink" flex=1 min-width=0
                         else if askReady
                           column gap="16px" animation=(media.prefersReducedMotion ? "none" : "fadeIn 150ms cubic-bezier(0.23, 1, 0.32, 1)")
                             column gap="6px"
                               text "Who should we contact?" font-size="0.9375rem" font-weight=600 color="ink"
-                              text "We’ll reach out to the owner to connect their register. An email or a phone number is enough." font-size="0.8125rem" color="ink.muted"
+                              text "We’ll reach out to the owner to sync their store. An email or a phone number is enough." font-size="0.8125rem" color="ink.muted"
                             input value=askOwner input=editAskOwner maxlength=100 placeholder="Owner’s name" aria-label="Owner’s name" autocomplete="off" testId="ask-owner" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
                               ::placeholder
                                 color="ink.muted"
@@ -735,7 +774,7 @@ component App
                         if askReady
                           column gap="8px"
                             button press=sendRequest disabled=(not askCanSend) testId="send-request" opacity=(askCanSend ? 1 : 0.5) appearance="none" min-height="48px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press padding="12px 20px" border="none" border-radius="8px" background-color="brand"
-                              text (pending(requested) ? "Sending…" : askConnected ? "Connect Now" : "Send Request") font-size="0.9375rem" font-weight=600 color="ink.on-brand"
+                              text (pending(requested) ? "Sending…" : askConnected ? "Add Store" : "Send Request") font-size="0.9375rem" font-weight=600 color="ink.on-brand"
                             if not askCanSend
                               text "Add the owner’s name and an email or phone number." font-size="0.8125rem" color="ink.muted" testId="ask-missing"
                             if not pending(requested) and replyError(requested) != ""
@@ -743,7 +782,7 @@ component App
               else
                 column navigationKey=`${e.id}` navigationBar=(android ? "none" : "auto") position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand"
                   // The route's first child, so on iOS it is the platform's navigation bar with a large title.
-                  Bar(title=(t.name == "stock" ? "Stock" : t.name == "products" ? "Products" : "Stores"), saving=saving, failed=failed, offline=offline, waiting=stock.waiting, web=(host.web or android), signOut=askSignOut)
+                  Bar(title=tabLabel(t.name), saving=saving, failed=failed, offline=offline, waiting=stock.waiting, web=(host.web or android), signOut=askSignOut)
                   // A web page: the content keeps a readable width, centred, on a wide window.
                   column flex=1 min-height=0 width="100%" max-width="55rem" margin="0px auto" position="relative"
                     // Why the last change didn't save, or that the counts shown may be old.
@@ -827,6 +866,13 @@ component App
                             text `${undoName} set to ${undoCount}` color="toast.ink" font-size="0.875em" flex=1 min-width=0 line-clamp=2
                             button press=undo testId="undo" appearance="none" -exact-hover-effect="highlight" class=Press border="none" background-color="transparent" padding=0
                               text "Undo" color="toast.action" font-weight=700 font-size="0.875em"
+                    else if t.name == "admin"
+                      column testId="admin-home"
+                        if not role.admin
+                          text "Only the admin can see this tab." color="ink.muted" padding="16px"
+                        else
+                          AdminRow(title="Store Requests", detail="Sync stores businesses ask for", count=waitingRequests.length, press=openQueuePage, id="open-queue")
+                          AdminRow(title="Businesses", detail="Add people and choose their stores", count=0, press=openBusinesses, id="open-businesses")
                     else
                       // Products and Stores are React Native's NameList: one add row, then a row per name.
                       row align-items="center" padding="12px 16px" border-bottom="1px solid" border-bottom-color="line.list"
@@ -853,7 +899,7 @@ component App
                         button press=openRequests testId="open-requests" flex-shrink=0 appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
                           display="flex" flex-wrap="wrap" align-items="center" column-gap="6px" padding="6px 16px" text-align="left" border="none" border-bottom="1px solid" border-bottom-color="line.list" background-color="surface.tint"
                           text "Want sales from a store’s register?" font-size="0.875rem" color="ink.muted"
-                          text "Connect a Store ›" font-size="0.875rem" font-weight=600 color="brand"
+                          text "Sync a Store ›" font-size="0.875rem" font-weight=600 color="brand"
                       if host.web
                         scroll flex=1 min-height=0
                           for it in (t.name == "products" ? products.items : stores.items) key=it.id
@@ -869,19 +915,7 @@ component App
                             for it in (t.name == "products" ? products.items : stores.items) key=it.id
                               row delete=askRemove(t.name, it.id, it.name) testId=`${t.name}-${it.id}`
                                 text it.name overflow-wrap="break-word"
-                      if t.name == "stores" and role.admin
-                        button press=openQueuePage testId="open-queue" flex-shrink=0 appearance="none" -exact-hover-effect="highlight" class=Press min-height="48px" box-sizing="border-box"
-                          display="flex" flex-wrap="wrap" align-items="center" column-gap="8px" padding="8px 16px" text-align="left" border="none" border-top="1px solid" border-top-color="line.list" background-color="transparent"
-                          text "Store Requests" font-size="1rem" font-weight=600 color="brand" flex="1 1 auto"
-                          if waitingRequests.length > 0
-                            text `${waitingRequests.length} waiting` testId="queue-count" font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" color="low.ink" background-color="low.fill"
-                          text "Connect registers ›" font-size="0.8125rem" color="ink.muted"
                       // Under the stores, out of the way: rarely used, but Apple requires it in the app.
-                      if t.name == "stores" and role.admin
-                        button press=openAdmin testId="open-admin" flex-shrink=0 appearance="none" -exact-hover-effect="highlight" class=Press min-height="48px" box-sizing="border-box"
-                          display="flex" flex-wrap="wrap" align-items="center" column-gap="8px" padding="8px 16px" text-align="left" border="none" border-top="1px solid" border-top-color="line.list" background-color="transparent"
-                          text "Businesses" font-size="1rem" font-weight=600 color="brand" flex="1 1 auto"
-                          text "Add people and choose their stores ›" font-size="0.8125rem" color="ink.muted"
                       if t.name == "stores" and email != ""
                         row align-items="center" padding="4px 16px" border-top="1px solid" border-top-color="line.list"
                           text `Signed in as ${email}` font-size="0.875rem" color="ink.muted" flex=1 min-width=0 overflow-wrap="break-word" testId="signed-in-as"
@@ -895,22 +929,23 @@ component App
       // On a phone, left to the platform: iOS's tab bar at the bottom, in reach of a thumb.
       // accent-color tints the selected tab (and each tab's screen) in the brand brown, not iOS's blue.
       row role="tablist" appearance=(host.web ? "none" : "auto") testId="tabs" display=(signedIn ? "flex" : "none") accent-color="brand"
-        order=(host.web ? -1 : 0) align-items="center" gap="4px" box-sizing="border-box"
+        order=(host.web ? -1 : 0) flex-wrap=(host.web ? "wrap" : "nowrap") align-items="center" gap="4px" box-sizing="border-box"
         padding=(host.web ? "8px max(8px, calc((100% - 55rem) / 2 + 8px))" : "0px")
         // Android's bar takes the web header's cream and dimmed ink, so Material's pill sits in the brand's colours.
         background-color=(host.web or android ? "surface.header" : "transparent") color=(android ? "ink.nav-dim" : none) border="none" border-bottom=(host.web ? "1px solid" : "none") border-bottom-color="line"
-        for t in nav.tabs key=t.name
+        for t in shownTabs key=t.name
           if host.web
             button role="tab" aria-controls=`panel-${t.name}` aria-selected=(nav.tab == t.name) press=tab(t.name) testId=`tab-${t.name}`
-              appearance="none" -exact-hover-effect="highlight" class=Press display="flex" flex=1 justify-content="center" align-items="center" gap="6px" padding="8px 12px" border="none" border-radius="8px"
+              appearance="none" -exact-hover-effect="highlight" class=Press display="flex" flex-direction=(stackedTabs ? "column" : "row") flex="1 1 5rem" justify-content="center" align-items="center"
+              gap=(stackedTabs ? "2px" : "6px") padding=(stackedTabs ? "6px 4px" : "8px 12px") border="none" border-radius="8px"
               background-color=(nav.tab == t.name ? "surface.chip" : "transparent") color=(nav.tab == t.name ? "brand" : "ink.nav-dim")
-              image (t.name == "stock" ? "symbol:package" : t.name == "products" ? "symbol:list" : "symbol:icon.storefront") aria-hidden=true
-              text (t.name == "stock" ? "Stock" : t.name == "products" ? "Products" : "Stores") font-size="0.9375rem" font-weight=600
+              image tabSymbol(t.name) aria-hidden=true
+              text tabLabel(t.name) font-size=(stackedTabs ? "0.75rem" : "0.9375rem") font-weight=600
           else
             // A symbol over a label: a tab bar item.
             button role="tab" aria-controls=`panel-${t.name}` aria-selected=(nav.tab == t.name) press=tab(t.name) testId=`tab-${t.name}`
-              image (t.name == "stock" ? "symbol:package" : t.name == "products" ? "symbol:list" : "symbol:icon.storefront")
-              text (t.name == "stock" ? "Stock" : t.name == "products" ? "Products" : "Stores")
+              image tabSymbol(t.name)
+              text tabLabel(t.name)
       if not signedIn or upgrading
         // A root overlay over the hidden tabs (after them, positioned): iOS draws the tabs' native
         // container over anything beside the routes, so a sign-in in the flow would be covered.
@@ -1017,6 +1052,13 @@ component App
           text "Cancel"
         button press=removePerson destructive=true commandfor="remove-person" command="close" testId="remove-person-confirm"
           text "Remove"
+      dialog id="decline" role="alertdialog" aria-label=`Decline ${declineStore}?`
+        text `${declineOrg} sees your reason with the request, so they can fix it and ask again.`
+        input value=declineReason input=editDeclineReason maxlength=500 placeholder="e.g. The phone number didn’t reach the owner" aria-label="Why" testId="decline-reason"
+        button commandfor="decline" command="close" testId="decline-cancel"
+          text "Cancel"
+        button press=decline disabled=(declineReason.trim() == "") destructive=true commandfor="decline" command="close" testId="decline-confirm"
+          text "Decline"
       dialog id="sign-out" role="alertdialog" aria-label="Sign out of this device?"
         // Taps not yet on the server are lost with the device's copy, so say how many.
         text (stock.waiting == 1 ? "1 change on this device hasn’t reached the server yet and will be lost."
@@ -1104,6 +1146,7 @@ component QueueCard
     copied: string
     copyDone: bool
     mark: action
+    decline: action
     copy: action
   view
     column testId=`queue-${q.orgName}-${q.store}` gap="12px" padding="14px" border="1px solid" border-color="line" border-radius="12px"
@@ -1131,11 +1174,28 @@ component QueueCard
             if q.register != "square"
               CopyLink(label="Clover", copied=(copied == q.clover and copyDone), press=copy(q.clover), id=`copy-clover-${q.orgName}-${q.store}`)
       row flex-wrap="wrap" align-items="center" gap="8px"
-        QueueAction(label=(q.status == "requested" ? "Send Approve Link" : "Mark Connected"), primary=true, press=mark(q.id, q.status == "requested" ? "link_sent" : "connected"), id=`mark-${q.status == "requested" ? "link_sent" : "connected"}-${q.orgName}-${q.store}`)
+        QueueAction(label=(q.status == "requested" ? "Send Approve Link" : "Mark Synced"), primary=true, press=mark(q.id, q.status == "requested" ? "link_sent" : "connected"), id=`mark-${q.status == "requested" ? "link_sent" : "connected"}-${q.orgName}-${q.store}`)
         QueueAction(label="Count by Hand", primary=false, press=mark(q.id, "manual"), id=`mark-manual-${q.orgName}-${q.store}`)
-        button press=mark(q.id, "declined") testId=`mark-declined-${q.orgName}-${q.store}` appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
+        button press=decline testId=`mark-declined-${q.orgName}-${q.store}` appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
           margin-left="auto" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
           text "Decline" font-size="0.875rem" font-weight=500 color="ink.delete"
+
+component AdminRow
+  props
+    title: string
+    detail: string
+    count: number
+    press: action
+    id: string
+  view
+    button press=press testId=id appearance="none" -exact-hover-effect="highlight" class=Press min-height="60px" box-sizing="border-box"
+      display="flex" align-items="center" gap="12px" padding="10px 16px" text-align="left" border="none" border-bottom="1px solid" border-bottom-color="line.list" background-color="transparent"
+      column flex=1 min-width=0 gap="2px"
+        text title font-size="1rem" font-weight=600 color="ink.strong"
+        text detail font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
+      if count > 0
+        text `${count} waiting` testId=`${id}-count` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0 color="low.ink" background-color="low.fill"
+      text "›" aria-hidden=true font-size="1.25rem" color="ink.muted" flex-shrink=0
 
 component QueueAction
   props

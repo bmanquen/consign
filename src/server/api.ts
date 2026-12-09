@@ -501,7 +501,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send({ admin: who.admin });
     case 'GET requests': {
       const rs = await db.execute({
-        sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
+        sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, reason, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
         args: [org],
       });
       return send(
@@ -513,6 +513,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           ownerPhone: String(r.owner_phone),
           register: String(r.register),
           status: String(r.status),
+          reason: String(r.reason),
           at: Number(r.at),
         })),
       );
@@ -520,7 +521,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     case 'GET request-names': {
       const q = (url.searchParams.get('q') ?? '').trim();
       if (q.length < 2) return send([]);
-      const rs = await db.execute({ sql: `SELECT s.name, ${CONNECTED_REGISTER} AS register FROM stores s WHERE instr(lower(s.name), lower(?1)) > 0 ORDER BY s.name LIMIT 5`, args: [q] });
+      const rs = await db.execute({ sql: `SELECT s.name, ${CONNECTED_REGISTER} AS register FROM stores s WHERE instr(lower(s.name), lower(?1)) > 0 ORDER BY lower(s.name) = lower(?1) DESC, s.name LIMIT 5`, args: [q] });
       return send(rs.rows.map((r) => ({ name: String(r.name), connected: r.register !== null })));
     }
     case 'POST requests': {
@@ -533,18 +534,21 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const requestId = crypto.randomUUID();
       if (live && live.register !== null) {
         const [storeId, store] = [String(live.id), String(live.name)];
-        const [res] = await db.batch(
+        const unlinked = `NOT EXISTS (SELECT 1 FROM store_requests r JOIN org_stores l ON l.org_id = r.org_id AND l.store_id = r.store_id WHERE r.org_id = ?2 AND r.store_id = ?5 AND r.status IN ('connected', 'manual'))`;
+        const asked = `org_id = ?2 AND (lower(store) = lower(?3) OR store_id = ?5) AND ${OPEN}`;
+        const [inserted, answered] = await db.batch(
           [
             {
               sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, store_id, at) SELECT ?1, ?2, ?3, '', '', ?4, 'connected', ?5, ?6
-                    WHERE NOT EXISTS (SELECT 1 FROM store_requests r JOIN org_stores l ON l.org_id = r.org_id AND l.store_id = r.store_id WHERE r.org_id = ?2 AND r.store_id = ?5 AND r.status IN ('connected', 'manual'))`,
+                    WHERE ${unlinked} AND NOT EXISTS (SELECT 1 FROM store_requests WHERE ${asked})`,
               args: [requestId, org, store, String(live.register), storeId, Date.now()],
             },
-            { sql: "INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE id = ? AND status = 'connected'", args: [requestId] },
+            { sql: `UPDATE store_requests SET store = ?3, status = 'connected', store_id = ?5 WHERE ${asked} AND ${unlinked}`, args: [requestId, org, store, String(live.register), storeId, Date.now()] },
+            { sql: "INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE org_id = ? AND store_id = ? AND status = 'connected'", args: [org, storeId] },
           ],
           'write',
         );
-        return res.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already get updates from “${store}”.` }, 409);
+        return inserted.rowsAffected || answered.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already get updates from “${store}”.` }, 409);
       }
       const reachable = (ownerEmail !== '' || ownerPhone !== '') && (ownerEmail === '' || isEmail(ownerEmail)) && (ownerPhone === '' || isPhone(ownerPhone));
       if (!ownerName || ownerName.length > 100 || !reachable || typeof register !== 'string' || !REGISTERS.includes(register)) {
@@ -560,7 +564,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     case 'GET queue': {
       if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
       const rs = await db.execute(
-        `SELECT r.id, coalesce(o.name, '') AS org_name, r.store, r.owner_name, r.owner_email, r.owner_phone, r.register, r.status, r.at,
+        `SELECT r.id, coalesce(o.name, '') AS org_name, r.store, r.owner_name, r.owner_email, r.owner_phone, r.register, r.status, r.reason, r.at,
            coalesce((SELECT s.id FROM stores s WHERE s.id = r.store_id), (SELECT s.id FROM stores s WHERE lower(s.name) = lower(r.store) ORDER BY s.id LIMIT 1)) AS live
          FROM store_requests r LEFT JOIN organization o ON o.id = r.org_id
          ORDER BY r.${OPEN} DESC, r.at DESC, r.rowid DESC`,
@@ -577,6 +581,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
             ownerPhone: String(r.owner_phone),
             register: String(r.register),
             status: String(r.status),
+            reason: String(r.reason),
             at: Number(r.at),
             links: { square: link && `/square/connect?link=${link}`, clover: link && `/clover/connect?link=${link}` },
           };
@@ -587,6 +592,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
       const { status } = body;
       if (!isKey(id) || typeof status !== 'string' || !STATUSES.includes(status)) return send({ error: INVALID }, 400);
+      const reason = status === 'declined' && typeof body.reason === 'string' ? body.reason.trim() : '';
+      if (status === 'declined' && (!reason || reason.length > 500)) return send({ error: 'Say why, in 500 characters or fewer, so the business can fix it and ask again.' }, 400);
       const asked = await db.execute({ sql: 'SELECT store FROM store_requests WHERE id = ?', args: [id] });
       if (!asked.rows.length) return removed();
       const name = String(asked.rows[0].store);
@@ -616,7 +623,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
                 },
               ]
             : []),
-          { sql: 'UPDATE store_requests SET status = ? WHERE id = ?', args: [status, id] },
+          { sql: 'UPDATE store_requests SET status = ?, reason = ? WHERE id = ?', args: [status, reason, id] },
         ],
         'write',
       );
