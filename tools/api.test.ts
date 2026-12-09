@@ -782,9 +782,21 @@ test('a declined request links nobody, and nobody but the admin reads or changes
   expect(await json('GET', '/requests')).toEqual([]);
   expect((await call('POST', `/queue/${ask.id}`, { status: 'done' }, token)).status).toBe(400);
   expect((await call('POST', '/queue/nope', { status: 'connected' }, token)).status).toBe(409);
+  expect((await call('POST', `/queue/${ask.id}`, { status: 'link_sent' }, token)).status).toBe(200);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(1);
   expect((await call('POST', `/queue/${ask.id}`, { status: 'declined' }, token)).status).toBe(200);
   expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([]);
   expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(0);
+  expect(await json('GET', `/store-names?q=stand`, undefined, farm)).toEqual([]);
+  await addVendor('dairy', 'dairy@example.com');
+  await setPassword('dairy@example.com');
+  const dairy = await signIn('dairy@example.com');
+  for (const code of [farm, dairy]) await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'sam@stand.example', register: 'clover' }, code);
+  const open = (await json('GET', '/queue', undefined, token)).filter((r: { status: string }) => r.status === 'requested');
+  for (const r of open) await call('POST', `/queue/${r.id}`, { status: 'link_sent' }, token);
+  await call('POST', `/queue/${open[0].id}`, { status: 'connected' }, token);
+  await call('POST', `/queue/${open[1].id}`, { status: 'declined' }, token);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(1);
   expect((await json('GET', '/requests', undefined, farm))[0].status).toBe('declined');
   for (const body of [
     { store: '', ownerName: 'Sam', ownerEmail: 'sam@stand.example', register: 'clover' },

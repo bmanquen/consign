@@ -563,6 +563,18 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           ...(status === 'connected' || status === 'manual'
             ? [{ sql: 'INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE id = ? AND store_id IS NOT NULL', args: [id] }]
             : []),
+          ...(status === 'declined'
+            ? [
+                {
+                  sql: `DELETE FROM stores WHERE id = ${own}
+                          AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = stores.id)
+                          AND NOT EXISTS (SELECT 1 FROM store_requests WHERE store_id = stores.id AND id != ?1 AND status != 'declined')
+                          AND NOT EXISTS (SELECT 1 FROM square_connections WHERE store_id = stores.id)
+                          AND NOT EXISTS (SELECT 1 FROM clover_connections WHERE store_id = stores.id)`,
+                  args: [id],
+                },
+              ]
+            : []),
           { sql: 'UPDATE store_requests SET status = ? WHERE id = ?', args: [status, id] },
         ],
         'write',
