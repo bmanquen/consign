@@ -644,6 +644,7 @@ test "a business asks for a store, which the admin marks connected from the queu
   type "ask-store" "Green Co-op"
   type "ask-owner" "Pat Owner"
   type "ask-email" "pat@coop.example"
+  type "ask-phone" "555-010-2030"
   tap "register-clover"
   tap "send-request"
   clock data
@@ -661,6 +662,7 @@ test "a business asks for a store, which the admin marks connected from the queu
   clock settle
   clock data
   expect text "queue-status-Off By One-Green Co-op" == "Requested"
+  expect text "queue-owner-Off By One-Green Co-op" == "Pat Owner · pat@coop.example · 555-010-2030"
   expect tree missing "copy-square-Off By One-Green Co-op"
   tap "mark-link_sent-Off By One-Green Co-op"
   clock data

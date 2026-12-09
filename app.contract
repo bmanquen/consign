@@ -98,9 +98,18 @@ shape StoreRequest
   store: string
   ownerName: string
   ownerEmail: string
+  ownerPhone: string
   register: string
   status: string
   at: number
+
+shape NameHit
+  name: string
+  connected: bool
+
+shape RequestNames
+  query: string
+  names: NameHit[]
 
 shape QueueItem
   id: string
@@ -108,6 +117,7 @@ shape QueueItem
   store: string
   ownerName: string
   ownerEmail: string
+  ownerPhone: string
   register: string
   status: string
   at: number
@@ -132,6 +142,8 @@ shape Session
 
 fn replyError(r: option<Reply>): string = match r { case some(x) => x.error, case none => "" }
 fn registerLabel(r: string): string = r == "square" ? "Square" : r == "clover" ? "Clover" : r == "lightspeed" ? "Lightspeed" : r == "other" ? "Another register" : "Register not known"
+fn requestHint(s: string): string = s == "link_sent" ? "Waiting for the owner to approve" : s == "connected" ? "In your stores" : s == "manual" ? "In your stores, counted by hand" : s == "declined" ? "Not added" : "We’ll contact the owner"
+fn isOpen(s: string): bool = s == "requested" or s == "link_sent"
 fn statusLabel(s: string): string = s == "link_sent" ? "Link sent" : s == "connected" ? "Connected" : s == "manual" ? "Counted by hand" : s == "declined" ? "Declined" : "Requested"
 // At or below this count a product needs restocking.
 fn isLow(n: number): bool = n <= 3
@@ -170,6 +182,8 @@ component App
   state askStore = ""
   state askOwner = ""
   state askEmail = ""
+  state askPhone = ""
+  state askFor = ""
   state askRegister = "unsure"
   state copiedLink = ""
   // Which kind of save the person made last, so the status speaks for that one.
@@ -198,6 +212,7 @@ component App
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
   mutation adminSaved as shape Reply refreshes orgList, stores then afterAdmin
   resource myRequests = loadRequests(code) when top(nav).name == "requests" as shape StoreRequest[] else empty()
+  resource askSuggested = suggestRequestNames(code, askFor) when top(nav).name == "requests" as shape RequestNames else empty()
   resource queue = loadQueue(code) when role.admin and top(nav).name == "admin" as shape QueueItem[] else empty()
   mutation requested as shape Reply refreshes myRequests then afterRequest
   mutation answered as shape Reply refreshes queue, orgList, stores
@@ -269,6 +284,13 @@ component App
     after(4000, dismissUndo)
   task suggestPaused key=newStore.trim()
     after(300, suggestTyped)
+  task askPaused key=askStore.trim()
+    after(300, suggestAsked)
+  derive askHits = askSuggested.query == askFor ? askSuggested.names : []
+  derive askConnected = askHits.filter(h => h.connected and h.name.toLowerCase() == askStore.trim().toLowerCase()).length > 0
+  derive askChips = askHits.filter(h => h.name.toLowerCase() != askStore.trim().toLowerCase())
+  derive openQueue = queue.filter(q => isOpen(q.status))
+  derive answeredQueue = queue.filter(q => not isOpen(q.status))
 
   action pull
     refresh role
@@ -329,16 +351,25 @@ component App
     askOwner = v
   action editAskEmail(v: string)
     askEmail = v
+  action editAskPhone(v: string)
+    askPhone = v
+  action suggestAsked
+    askFor = askStore.trim()
+  action pickAsked(name: string)
+    askStore = name
+    askFor = name
   action setRegister(r: string)
     askRegister = r
   action sendRequest
     if askStore.trim() != "" and not pending(requested)
-      send requested = sendRequest(code, askStore.trim(), askOwner.trim(), askEmail.trim(), askRegister)
+      send requested = sendRequest(code, askStore.trim(), askOwner.trim(), askEmail.trim(), askPhone.trim(), askRegister)
   action afterRequest
     if replyError(requested) == ""
       askStore = ""
       askOwner = ""
       askEmail = ""
+      askPhone = ""
+      askFor = ""
       askRegister = "unsure"
   action answer(id: string, status: string)
     send answered = answerRequest(code, id, status)
@@ -567,23 +598,14 @@ component App
                       if not role.admin
                         text "Only the admin can manage businesses." color="ink.muted"
                       else
-                        if queue.length > 0
-                          text "Store requests" role="heading" aria-level=2 font-size="1.125rem" font-weight=700 color="ink.strong"
-                        for q in queue key=q.id
-                          column testId=`queue-${q.orgName}-${q.store}` gap="8px" padding="12px" border="1px solid" border-color="line" border-radius="12px"
-                            row align-items="center" gap="8px"
-                              column flex=1 min-width=0
-                                text q.store font-size="1rem" font-weight=700 color="ink.strong" overflow-wrap="break-word"
-                                text `For ${q.orgName} · ${registerLabel(q.register)}` font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
-                                text `${q.ownerName} · ${q.ownerEmail}` font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
-                              text statusLabel(q.status) testId=`queue-status-${q.orgName}-${q.store}` font-size="0.75rem" font-weight=600 color="ink.muted" flex-shrink=0
-                            row flex-wrap="wrap" gap="6px"
-                              for st in ["link_sent", "connected", "manual", "declined"] key=st
-                                Chip(label=(st == "declined" ? "Decline" : statusLabel(st)), on=(q.status == st), press=answer(q.id, st), id=`mark-${st}-${q.orgName}-${q.store}`)
-                            if q.square != ""
-                              row flex-wrap="wrap" gap="8px"
-                                CopyLink(label="Square", copied=(copiedLink == q.square and not pending(copied) and replyError(copied) == ""), press=copyLink(q.square), id=`copy-square-${q.orgName}-${q.store}`)
-                                CopyLink(label="Clover", copied=(copiedLink == q.clover and not pending(copied) and replyError(copied) == ""), press=copyLink(q.clover), id=`copy-clover-${q.orgName}-${q.store}`)
+                        if openQueue.length > 0
+                          text `Store requests · ${openQueue.length} waiting` role="heading" aria-level=2 font-size="1.125rem" font-weight=700 color="ink.strong"
+                        for q in openQueue key=q.id
+                          QueueCard(q=q, copied=copiedLink, copyDone=(not pending(copied) and replyError(copied) == ""), mark=answer, copy=copyLink)
+                        if answeredQueue.length > 0
+                          text "Answered" role="heading" aria-level=2 font-size="0.9375rem" font-weight=600 color="ink.muted" margin-top=(openQueue.length > 0 ? "8px" : "0px")
+                        for q in answeredQueue key=q.id
+                          QueueCard(q=q, copied=copiedLink, copyDone=(not pending(copied) and replyError(copied) == ""), mark=answer, copy=copyLink)
                         if not pending(answered) and replyError(answered) != ""
                           text replyError(answered) role="alert" color="out.ink" testId="queue-error"
                         if not pending(copied) and replyError(copied) != ""
@@ -635,22 +657,40 @@ component App
                     text "Ask for a Store" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong"
                   scroll flex=1 min-height=0
                     column width="100%" max-width="55rem" margin="0px auto" box-sizing="border-box" padding="16px" gap="12px"
-                      text "Tell us which store you sell at. We contact its owner to connect the store’s register, then it shows up in your stores." font-size="0.9375rem" color="ink.muted"
-                      input value=askStore input=editAskStore maxlength=100 placeholder="Store name" aria-label="Store name" testId="ask-store" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
-                        ::placeholder
-                          color="ink.muted"
-                      input value=askOwner input=editAskOwner maxlength=100 placeholder="Owner’s name" aria-label="Owner’s name" autocomplete="off" testId="ask-owner" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
-                        ::placeholder
-                          color="ink.muted"
-                      input type="email" value=askEmail input=editAskEmail submit=sendRequest placeholder="owner@store.com" aria-label="Owner’s email" autocapitalize="none" autocorrect="off" testId="ask-email" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
-                        ::placeholder
-                          color="ink.muted"
-                      text "Their register" font-size="0.875rem" color="ink.muted" margin-top="4px"
-                      row flex-wrap="wrap" gap="6px"
-                        for r in ["square", "clover", "lightspeed", "other", "unsure"] key=r
-                          Chip(label=(r == "unsure" ? "Not sure" : r == "other" ? "Other" : registerLabel(r)), on=(askRegister == r), press=setRegister(r), id=`register-${r}`)
-                      button press=sendRequest testId="send-request" align-self="flex-start" appearance="none" min-height="44px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press padding="10px 16px" border="none" border-radius="6px" background-color="brand"
-                        text (pending(requested) ? "Sending…" : "Send Request") font-size="0.875rem" font-weight=600 color="ink.on-brand"
+                      text "Pick a store already in Consign to get its sales as they happen, or tell us about a new one and we’ll contact its owner." font-size="0.9375rem" color="ink.muted"
+                      column gap="6px"
+                        text "Store" font-size="0.875rem" font-weight=600 color="ink"
+                        input value=askStore input=editAskStore maxlength=100 placeholder="Store name, e.g. Green Co-op" aria-label="Store name" testId="ask-store" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                          ::placeholder
+                            color="ink.muted"
+                        if askChips.length > 0
+                          row flex-wrap="wrap" align-items="center" gap="6px" testId="ask-suggestions" animation=(media.prefersReducedMotion ? "none" : "fadeIn 150ms cubic-bezier(0.23, 1, 0.32, 1)")
+                            text "Already in Consign:" font-size="0.8125rem" color="ink.muted"
+                            for h in askChips key=h.name
+                              Chip(label=(h.connected ? `${h.name} · connected` : h.name), on=false, press=pickAsked(h.name), id=`ask-pick-${h.name}`)
+                      if askConnected
+                        row gap="8px" align-items="center" padding="12px" border-radius="12px" background-color="surface.tint" testId="ask-connected"
+                          image "symbol:checkmark" aria-hidden=true color="brand"
+                          text "This store’s register is already connected. Your sales there start updating as soon as you ask." font-size="0.875rem" color="ink" flex=1 min-width=0
+                      else
+                        column gap="6px" margin-top="4px"
+                          text "Owner" font-size="0.875rem" font-weight=600 color="ink"
+                          input value=askOwner input=editAskOwner maxlength=100 placeholder="Owner’s name" aria-label="Owner’s name" autocomplete="off" testId="ask-owner" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                            ::placeholder
+                              color="ink.muted"
+                          input type="email" value=askEmail input=editAskEmail placeholder="owner@store.com" aria-label="Owner’s email" autocapitalize="none" autocorrect="off" testId="ask-email" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                            ::placeholder
+                              color="ink.muted"
+                          input type="tel" value=askPhone input=editAskPhone submit=sendRequest maxlength=30 placeholder="Phone (optional)" aria-label="Owner’s phone, optional" inputmode="tel" autocomplete="off" testId="ask-phone" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                            ::placeholder
+                              color="ink.muted"
+                        column gap="6px" margin-top="4px"
+                          text "Their register" font-size="0.875rem" font-weight=600 color="ink"
+                          row flex-wrap="wrap" gap="6px"
+                            for r in ["square", "clover", "lightspeed", "other", "unsure"] key=r
+                              Chip(label=(r == "unsure" ? "Not sure" : r == "other" ? "Other" : registerLabel(r)), on=(askRegister == r), press=setRegister(r), id=`register-${r}`)
+                      button press=sendRequest disabled=(askStore.trim() == "") testId="send-request" align-self="flex-start" margin-top="4px" opacity=(askStore.trim() == "" ? 0.5 : 1) appearance="none" min-height="44px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press padding="10px 16px" border="none" border-radius="6px" background-color="brand"
+                        text (pending(requested) ? "Sending…" : askConnected ? "Request Auto Updates" : "Send Request") font-size="0.875rem" font-weight=600 color="ink.on-brand"
                       if not pending(requested) and replyError(requested) != ""
                         text replyError(requested) role="alert" color="out.ink" testId="request-error"
                       if myRequests.length > 0
@@ -659,7 +699,7 @@ component App
                         row testId=`request-${q.store}` align-items="center" gap="8px" padding="12px" border="1px solid" border-color="line" border-radius="12px"
                           column flex=1 min-width=0
                             text q.store font-size="1rem" font-weight=600 color="ink.strong" overflow-wrap="break-word"
-                            text `${q.ownerName} · ${registerLabel(q.register)}` font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
+                            text requestHint(q.status) font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
                           text statusLabel(q.status) testId=`request-status-${q.store}` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0
                             color=(q.status == "declined" ? "out.ink" : q.status == "connected" or q.status == "manual" ? "brand" : "low.ink")
                             background-color=(q.status == "declined" ? "out.fill" : q.status == "connected" or q.status == "manual" ? "surface.chip" : "low.fill")
@@ -1013,3 +1053,31 @@ component CopyLink
     button press=press aria-label=`Copy the ${label} approve link` testId=id appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
       padding="7px 14px" border="1px solid" border-color=(copied ? "brand" : "line") border-radius="999px" background-color=(copied ? "surface.chip" : "surface")
       text (copied ? `${label} link copied` : `Copy ${label} link`) font-size="0.8125rem" font-weight=600 color="brand"
+
+component QueueCard
+  props
+    q: QueueItem
+    copied: string
+    copyDone: bool
+    mark: action
+    copy: action
+  view
+    column testId=`queue-${q.orgName}-${q.store}` gap="10px" padding="12px" border="1px solid" border-color=(isOpen(q.status) ? "line" : "line.list") border-radius="12px"
+      row align-items="flex-start" gap="8px"
+        column flex=1 min-width=0 gap="2px"
+          text q.store font-size="1rem" font-weight=700 color="ink.strong" overflow-wrap="break-word"
+          text `For ${q.orgName} · ${registerLabel(q.register)}` font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
+          if q.ownerName != ""
+            text (q.ownerPhone == "" ? `${q.ownerName} · ${q.ownerEmail}` : `${q.ownerName} · ${q.ownerEmail} · ${q.ownerPhone}`) font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word" testId=`queue-owner-${q.orgName}-${q.store}`
+          else
+            text "Joined a connected store" font-size="0.8125rem" color="ink.muted"
+        text statusLabel(q.status) testId=`queue-status-${q.orgName}-${q.store}` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0
+          color=(q.status == "declined" ? "out.ink" : isOpen(q.status) ? "low.ink" : "brand") background-color=(q.status == "declined" ? "out.fill" : isOpen(q.status) ? "low.fill" : "surface.chip")
+      if q.ownerName != "" and isOpen(q.status)
+        row flex-wrap="wrap" gap="6px"
+          for st in ["link_sent", "connected", "manual", "declined"] key=st
+            Chip(label=(st == "declined" ? "Decline" : statusLabel(st)), on=(q.status == st), press=mark(q.id, st), id=`mark-${st}-${q.orgName}-${q.store}`)
+      if q.square != "" and q.status == "link_sent"
+        row flex-wrap="wrap" gap="8px"
+          CopyLink(label="Square", copied=(copied == q.square and copyDone), press=copy(q.square), id=`copy-square-${q.orgName}-${q.store}`)
+          CopyLink(label="Clover", copied=(copied == q.clover and copyDone), press=copy(q.clover), id=`copy-clover-${q.orgName}-${q.store}`)

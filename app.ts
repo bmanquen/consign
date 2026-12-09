@@ -328,6 +328,7 @@ const sources: Sources = {
       store: text(r, 'store'),
       ownerName: text(r, 'ownerName'),
       ownerEmail: text(r, 'ownerEmail'),
+      ownerPhone: text(r, 'ownerPhone'),
       register: text(r, 'register'),
       status: text(r, 'status'),
       at: Number(field(r, 'at') ?? 0),
@@ -343,6 +344,7 @@ const sources: Sources = {
       store: text(r, 'store'),
       ownerName: text(r, 'ownerName'),
       ownerEmail: text(r, 'ownerEmail'),
+      ownerPhone: text(r, 'ownerPhone'),
       register: text(r, 'register'),
       status: text(r, 'status'),
       at: Number(field(r, 'at') ?? 0),
@@ -350,7 +352,12 @@ const sources: Sources = {
       clover: absolute(field(field(r, 'links'), 'clover')),
     }));
   },
-  sendRequest: ([code, store, ownerName, ownerEmail, register]) => post(code, '/requests', { store, ownerName, ownerEmail, register }),
+  suggestRequestNames: async ([code, query]) => {
+    if (code === '' || query.length < 2) return { query, names: [] };
+    const body = (await read(code, `/request-names?q=${encodeURIComponent(query)}`)) ?? [];
+    return { query, names: body.map((h) => ({ name: String(field(h, 'name') ?? ''), connected: field(h, 'connected') === true })) };
+  },
+  sendRequest: ([code, store, ownerName, ownerEmail, ownerPhone, register]) => post(code, '/requests', { store, ownerName, ownerEmail, ownerPhone, register }),
   answerRequest: ([code, id, status]) => post(code, `/queue/${encodeURIComponent(id)}`, { status }),
   copyText: async ([text]) => {
     try {

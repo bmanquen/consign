@@ -329,6 +329,9 @@ const REGISTERS = ['square', 'clover', 'lightspeed', 'other', 'unsure'];
 const STATUSES = ['requested', 'link_sent', 'connected', 'declined', 'manual'];
 const OPEN = "status IN ('requested', 'link_sent')";
 const ADMIN_QUEUE = 'Only the admin can see and answer store requests.';
+const isPhone = (v: string) => v.length <= 30 && /^\+?[\d\s().-]*$/.test(v) && (v.match(/\d/g) ?? []).length >= 7;
+const CONNECTED_REGISTER = `CASE WHEN EXISTS (SELECT 1 FROM square_connections c WHERE c.store_id = s.id) THEN 'square'
+  WHEN EXISTS (SELECT 1 FROM clover_connections c WHERE c.store_id = s.id) THEN 'clover' END`;
 const exists = async (db: Client, table: 'organization' | 'stores', id: string) => (await db.execute({ sql: `SELECT 1 FROM ${table} WHERE id = ?`, args: [id] })).rows.length > 0;
 
 async function orgs(db: Client, method: string, body: Record<string, unknown>, adminEmail: string, id?: string, sub?: string, subId?: string): Promise<Response> {
@@ -498,29 +501,65 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send({ admin: who.admin });
     case 'GET requests': {
       const rs = await db.execute({
-        sql: 'SELECT id, store, owner_name, owner_email, register, status, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
+        sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
         args: [org],
       });
-      return send(rs.rows.map((r) => ({ id: String(r.id), store: String(r.store), ownerName: String(r.owner_name), ownerEmail: String(r.owner_email), register: String(r.register), status: String(r.status), at: Number(r.at) })));
+      return send(
+        rs.rows.map((r) => ({
+          id: String(r.id),
+          store: String(r.store),
+          ownerName: String(r.owner_name),
+          ownerEmail: String(r.owner_email),
+          ownerPhone: String(r.owner_phone),
+          register: String(r.register),
+          status: String(r.status),
+          at: Number(r.at),
+        })),
+      );
+    }
+    case 'GET request-names': {
+      const q = (url.searchParams.get('q') ?? '').trim();
+      if (q.length < 2) return send([]);
+      const rs = await db.execute({ sql: `SELECT s.name, ${CONNECTED_REGISTER} AS register FROM stores s WHERE instr(lower(s.name), lower(?1)) > 0 ORDER BY s.name LIMIT 5`, args: [q] });
+      return send(rs.rows.map((r) => ({ name: String(r.name), connected: r.register !== null })));
     }
     case 'POST requests': {
       const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-      const [store, ownerName, ownerEmail, { register }] = [text(body.store), text(body.ownerName), text(body.ownerEmail).toLowerCase(), body];
-      if (!store || store.length > 100 || !ownerName || ownerName.length > 100 || !isEmail(ownerEmail) || typeof register !== 'string' || !REGISTERS.includes(register)) {
-        return send({ error: 'Enter the store’s name, its owner’s name and email, and its register.' }, 400);
-      }
+      const [named, ownerName, ownerEmail, ownerPhone, { register }] = [text(body.store), text(body.ownerName), text(body.ownerEmail).toLowerCase(), text(body.ownerPhone), body];
+      if (!named || named.length > 100) return send({ error: 'Enter the store’s name.' }, 400);
+      const live = (
+        await db.execute({ sql: `SELECT s.id, s.name, ${CONNECTED_REGISTER} AS register FROM stores s WHERE lower(s.name) = lower(?) ORDER BY register IS NULL, s.id LIMIT 1`, args: [named] })
+      ).rows[0];
       const requestId = crypto.randomUUID();
+      if (live && live.register !== null) {
+        const [storeId, store] = [String(live.id), String(live.name)];
+        const [res] = await db.batch(
+          [
+            {
+              sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, store_id, at) SELECT ?1, ?2, ?3, '', '', ?4, 'connected', ?5, ?6
+                    WHERE NOT EXISTS (SELECT 1 FROM store_requests WHERE org_id = ?2 AND store_id = ?5 AND status IN ('connected', 'manual'))`,
+              args: [requestId, org, store, String(live.register), storeId, Date.now()],
+            },
+            { sql: "INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE id = ? AND status = 'connected'", args: [requestId] },
+          ],
+          'write',
+        );
+        return res.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already get updates from “${store}”.` }, 409);
+      }
+      if (!ownerName || ownerName.length > 100 || !isEmail(ownerEmail) || (ownerPhone !== '' && !isPhone(ownerPhone)) || typeof register !== 'string' || !REGISTERS.includes(register)) {
+        return send({ error: 'Enter the owner’s name and email, a phone number if you add one, and the store’s register.' }, 400);
+      }
       const res = await db.execute({
-        sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7
+        sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, owner_phone, register, status, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'requested', ?8
               WHERE NOT EXISTS (SELECT 1 FROM store_requests WHERE org_id = ?2 AND lower(store) = lower(?3) AND ${OPEN})`,
-        args: [requestId, org, store, ownerName, ownerEmail, register, Date.now()],
+        args: [requestId, org, named, ownerName, ownerEmail, ownerPhone, register, Date.now()],
       });
-      return res.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already asked for “${store}”.` }, 409);
+      return res.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already asked for “${named}”.` }, 409);
     }
     case 'GET queue': {
       if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
       const rs = await db.execute(
-        `SELECT r.id, coalesce(o.name, '') AS org_name, r.store, r.owner_name, r.owner_email, r.register, r.status, r.at,
+        `SELECT r.id, coalesce(o.name, '') AS org_name, r.store, r.owner_name, r.owner_email, r.owner_phone, r.register, r.status, r.at,
            coalesce((SELECT s.id FROM stores s WHERE s.id = r.store_id), (SELECT s.id FROM stores s WHERE lower(s.name) = lower(r.store) ORDER BY s.id LIMIT 1)) AS live
          FROM store_requests r LEFT JOIN organization o ON o.id = r.org_id
          ORDER BY r.${OPEN} DESC, r.at DESC, r.rowid DESC`,
@@ -534,6 +573,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
             store: String(r.store),
             ownerName: String(r.owner_name),
             ownerEmail: String(r.owner_email),
+            ownerPhone: String(r.owner_phone),
             register: String(r.register),
             status: String(r.status),
             at: Number(r.at),
