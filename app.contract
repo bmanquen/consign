@@ -664,10 +664,16 @@ component App
                           ::placeholder
                             color="ink.muted"
                         if askChips.length > 0
-                          row flex-wrap="wrap" align-items="center" gap="6px" testId="ask-suggestions" animation=(media.prefersReducedMotion ? "none" : "fadeIn 150ms cubic-bezier(0.23, 1, 0.32, 1)")
-                            text "Already in Consign:" font-size="0.8125rem" color="ink.muted"
+                          column testId="ask-suggestions" border="1px solid" border-color="line" border-radius="8px" overflow="hidden"
+                            animation=(media.prefersReducedMotion ? "none" : "fadeIn 150ms cubic-bezier(0.23, 1, 0.32, 1)")
+                            text "Already in Consign" font-size="0.75rem" font-weight=600 color="ink.muted" padding="8px 12px 4px"
                             for h in askChips key=h.name
-                              Chip(label=(h.connected ? `${h.name} · connected` : h.name), on=false, press=pickAsked(h.name), id=`ask-pick-${h.name}`)
+                              button press=pickAsked(h.name) testId=`ask-pick-${h.name}` appearance="none" -exact-hover-effect="highlight" class=Press
+                                display="flex" align-items="center" gap="8px" min-height="44px" box-sizing="border-box" padding="8px 12px" text-align="left"
+                                border="none" border-top="1px solid" border-top-color="line.list" background-color="transparent"
+                                text h.name font-size="1rem" color="ink" flex=1 min-width=0 overflow-wrap="break-word"
+                                if h.connected
+                                  text "Connected" font-size="0.75rem" font-weight=600 color="brand" flex-shrink=0
                       if askConnected
                         row gap="8px" align-items="center" padding="12px" border-radius="12px" background-color="surface.tint" testId="ask-connected"
                           image "symbol:checkmark" aria-hidden=true color="brand"
@@ -687,9 +693,9 @@ component App
                               color="ink.muted"
                         column gap="6px" margin-top="4px"
                           text "Their register" font-size="0.875rem" font-weight=600 color="ink"
-                          row flex-wrap="wrap" gap="6px"
-                            for r in ["square", "clover", "lightspeed", "other", "unsure"] key=r
-                              Chip(label=(r == "unsure" ? "Not sure" : r == "other" ? "Other" : registerLabel(r)), on=(askRegister == r), press=setRegister(r), id=`register-${r}`)
+                          select value=askRegister change=setRegister aria-label="Their register" testId="ask-register" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px" background-color="surface"
+                            for r in ["unsure", "square", "clover", "lightspeed", "other"] key=r
+                              option (r == "unsure" ? "Not sure" : r == "other" ? "Something else" : registerLabel(r)) value=r
                       button press=sendRequest disabled=(askStore.trim() == "") testId="send-request" align-self="flex-start" margin-top="4px" opacity=(askStore.trim() == "" ? 0.5 : 1) appearance="none" min-height="44px" box-sizing="border-box" -exact-hover-effect="highlight" class=Press padding="10px 16px" border="none" border-radius="6px" background-color="brand"
                         text (pending(requested) ? "Sending…" : askConnected ? "Request Auto Updates" : "Send Request") font-size="0.875rem" font-weight=600 color="ink.on-brand"
                       if not pending(requested) and replyError(requested) != ""
@@ -1052,8 +1058,8 @@ component CopyLink
     id: string
   view
     button press=press aria-label=`Copy the ${label} approve link` testId=id appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
-      padding="7px 14px" border="1px solid" border-color=(copied ? "brand" : "line") border-radius="999px" background-color=(copied ? "surface.chip" : "surface")
-      text (copied ? `${label} link copied` : `Copy ${label} link`) font-size="0.8125rem" font-weight=600 color="brand"
+      flex="1 1 9rem" padding="8px 12px" border="1px solid" border-color=(copied ? "brand" : "line") border-radius="6px" background-color=(copied ? "surface.chip" : "surface")
+      text (copied ? "Copied" : `${label} Link`) font-size="0.8125rem" font-weight=600 color="brand"
 
 component QueueCard
   props
@@ -1074,11 +1080,27 @@ component QueueCard
             text "Joined a connected store" font-size="0.8125rem" color="ink.muted"
         text statusLabel(q.status) testId=`queue-status-${q.orgName}-${q.store}` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0
           color=(q.status == "declined" ? "out.ink" : isOpen(q.status) ? "low.ink" : "brand") background-color=(q.status == "declined" ? "out.fill" : isOpen(q.status) ? "low.fill" : "surface.chip")
-      if q.ownerName != "" and isOpen(q.status)
-        row flex-wrap="wrap" gap="6px"
-          for st in ["link_sent", "connected", "manual", "declined"] key=st
-            Chip(label=(st == "declined" ? "Decline" : statusLabel(st)), on=(q.status == st), press=mark(q.id, st), id=`mark-${st}-${q.orgName}-${q.store}`)
       if q.square != "" and q.status == "link_sent"
-        row flex-wrap="wrap" gap="8px"
-          CopyLink(label="Square", copied=(copied == q.square and copyDone), press=copy(q.square), id=`copy-square-${q.orgName}-${q.store}`)
-          CopyLink(label="Clover", copied=(copied == q.clover and copyDone), press=copy(q.clover), id=`copy-clover-${q.orgName}-${q.store}`)
+        column gap="6px" padding="10px 12px" border-radius="8px" background-color="surface.tint"
+          text "Send the owner the link for their register:" font-size="0.8125rem" color="ink.muted"
+          row flex-wrap="wrap" gap="8px"
+            CopyLink(label="Square", copied=(copied == q.square and copyDone), press=copy(q.square), id=`copy-square-${q.orgName}-${q.store}`)
+            CopyLink(label="Clover", copied=(copied == q.clover and copyDone), press=copy(q.clover), id=`copy-clover-${q.orgName}-${q.store}`)
+      if q.ownerName != "" and isOpen(q.status)
+        row flex-wrap="wrap" align-items="center" gap="8px"
+          QueueAction(label=(q.status == "requested" ? "Send Approve Link" : "Mark Connected"), primary=true, press=mark(q.id, q.status == "requested" ? "link_sent" : "connected"), id=`mark-${q.status == "requested" ? "link_sent" : "connected"}-${q.orgName}-${q.store}`)
+          QueueAction(label="Count by Hand", primary=false, press=mark(q.id, "manual"), id=`mark-manual-${q.orgName}-${q.store}`)
+          button press=mark(q.id, "declined") testId=`mark-declined-${q.orgName}-${q.store}` appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box"
+            padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
+            text "Decline" font-size="0.875rem" font-weight=500 color="ink.delete"
+
+component QueueAction
+  props
+    label: string
+    primary: bool
+    press: action
+    id: string
+  view
+    button press=press testId=id appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" box-sizing="border-box" padding="10px 14px"
+      border=(primary ? "none" : "1px solid") border-color="line" border-radius="6px" background-color=(primary ? "brand" : "surface")
+      text label font-size="0.875rem" font-weight=600 color=(primary ? "ink.on-brand" : "brand")

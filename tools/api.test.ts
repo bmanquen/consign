@@ -835,6 +835,9 @@ test('a business asking for a store whose register is connected gets it at once,
   ]);
   expect((await json('GET', '/stores?ids=text', undefined, cafe)).map((s: { name: string }) => s.name)).toEqual(['Green Co-op']);
   expect((await call('POST', '/requests', { store: 'Green Co-op' }, cafe)).status).toBe(409);
+  await call('DELETE', '/orgs/cafe/stores/' + String(store.id), undefined, token);
+  expect((await call('POST', '/requests', { store: 'Green Co-op' }, cafe)).status).toBe(201);
+  expect((await json('GET', '/stores?ids=text', undefined, cafe)).map((s: { name: string }) => s.name)).toEqual(['Green Co-op']);
   expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'sam@stand.example', ownerPhone: 'call me', register: 'clover' }, cafe)).status).toBe(400);
   expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', register: 'clover' }, cafe)).status).toBe(400);
   expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'not an email', ownerPhone: '555-010-2030', register: 'clover' }, cafe)).status).toBe(400);

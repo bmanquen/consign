@@ -537,7 +537,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           [
             {
               sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, store_id, at) SELECT ?1, ?2, ?3, '', '', ?4, 'connected', ?5, ?6
-                    WHERE NOT EXISTS (SELECT 1 FROM store_requests WHERE org_id = ?2 AND store_id = ?5 AND status IN ('connected', 'manual'))`,
+                    WHERE NOT EXISTS (SELECT 1 FROM store_requests r JOIN org_stores l ON l.org_id = r.org_id AND l.store_id = r.store_id WHERE r.org_id = ?2 AND r.store_id = ?5 AND r.status IN ('connected', 'manual'))`,
               args: [requestId, org, store, String(live.register), storeId, Date.now()],
             },
             { sql: "INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE id = ? AND status = 'connected'", args: [requestId] },

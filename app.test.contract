@@ -645,7 +645,7 @@ test "a business asks for a store, which the admin marks connected from the queu
   type "ask-owner" "Pat Owner"
   type "ask-email" "pat@coop.example"
   type "ask-phone" "555-010-2030"
-  tap "register-clover"
+  type "ask-register" "clover"
   tap "send-request"
   clock data
   expect state askStore == ""
@@ -669,7 +669,7 @@ test "a business asks for a store, which the admin marks connected from the queu
   expect text "queue-status-Off By One-Green Co-op" == "Link sent"
   tap "copy-clover-Off By One-Green Co-op"
   clock data
-  expect text "copy-clover-Off By One-Green Co-op" == "Clover link copied"
+  expect text "copy-clover-Off By One-Green Co-op" == "Copied"
   expect state stores.items.length == 0
   tap "mark-connected-Off By One-Green Co-op"
   clock data
