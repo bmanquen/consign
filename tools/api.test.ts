@@ -836,5 +836,9 @@ test('a business asking for a store whose register is connected gets it at once,
   expect((await json('GET', '/stores?ids=text', undefined, cafe)).map((s: { name: string }) => s.name)).toEqual(['Green Co-op']);
   expect((await call('POST', '/requests', { store: 'Green Co-op' }, cafe)).status).toBe(409);
   expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'sam@stand.example', ownerPhone: 'call me', register: 'clover' }, cafe)).status).toBe(400);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', register: 'clover' }, cafe)).status).toBe(400);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'not an email', ownerPhone: '555-010-2030', register: 'clover' }, cafe)).status).toBe(400);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, cafe)).status).toBe(201);
+  expect((await json('GET', '/requests', undefined, cafe)).find((r: { store: string }) => r.store === 'Farm Stand')).toMatchObject({ ownerEmail: '', ownerPhone: '555-010-2030' });
   expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(1);
 });

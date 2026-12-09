@@ -675,13 +675,14 @@ component App
                       else
                         column gap="6px" margin-top="4px"
                           text "Owner" font-size="0.875rem" font-weight=600 color="ink"
+                          text "An email, a phone number, or both, so we can reach them." font-size="0.8125rem" color="ink.muted"
                           input value=askOwner input=editAskOwner maxlength=100 placeholder="Owner’s name" aria-label="Owner’s name" autocomplete="off" testId="ask-owner" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
                             ::placeholder
                               color="ink.muted"
-                          input type="email" value=askEmail input=editAskEmail placeholder="owner@store.com" aria-label="Owner’s email" autocapitalize="none" autocorrect="off" testId="ask-email" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                          input type="email" value=askEmail input=editAskEmail placeholder="Email, e.g. owner@store.com" aria-label="Owner’s email" autocapitalize="none" autocorrect="off" testId="ask-email" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
                             ::placeholder
                               color="ink.muted"
-                          input type="tel" value=askPhone input=editAskPhone submit=sendRequest maxlength=30 placeholder="Phone (optional)" aria-label="Owner’s phone, optional" inputmode="tel" autocomplete="off" testId="ask-phone" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                          input type="tel" value=askPhone input=editAskPhone submit=sendRequest maxlength=30 placeholder="Phone" aria-label="Owner’s phone" inputmode="tel" autocomplete="off" testId="ask-phone" appearance="none" min-height="44px" box-sizing="border-box" font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
                             ::placeholder
                               color="ink.muted"
                         column gap="6px" margin-top="4px"
@@ -1068,7 +1069,7 @@ component QueueCard
           text q.store font-size="1rem" font-weight=700 color="ink.strong" overflow-wrap="break-word"
           text `For ${q.orgName} · ${registerLabel(q.register)}` font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word"
           if q.ownerName != ""
-            text (q.ownerPhone == "" ? `${q.ownerName} · ${q.ownerEmail}` : `${q.ownerName} · ${q.ownerEmail} · ${q.ownerPhone}`) font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word" testId=`queue-owner-${q.orgName}-${q.store}`
+            text [q.ownerName, q.ownerEmail, q.ownerPhone].filter(x => x != "").join(" · ") font-size="0.8125rem" color="ink.muted" overflow-wrap="break-word" testId=`queue-owner-${q.orgName}-${q.store}`
           else
             text "Joined a connected store" font-size="0.8125rem" color="ink.muted"
         text statusLabel(q.status) testId=`queue-status-${q.orgName}-${q.store}` font-size="0.75rem" font-weight=600 padding="2px 8px" border-radius="999px" flex-shrink=0

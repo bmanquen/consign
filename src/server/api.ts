@@ -546,8 +546,9 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         );
         return res.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already get updates from “${store}”.` }, 409);
       }
-      if (!ownerName || ownerName.length > 100 || !isEmail(ownerEmail) || (ownerPhone !== '' && !isPhone(ownerPhone)) || typeof register !== 'string' || !REGISTERS.includes(register)) {
-        return send({ error: 'Enter the owner’s name and email, a phone number if you add one, and the store’s register.' }, 400);
+      const reachable = (ownerEmail !== '' || ownerPhone !== '') && (ownerEmail === '' || isEmail(ownerEmail)) && (ownerPhone === '' || isPhone(ownerPhone));
+      if (!ownerName || ownerName.length > 100 || !reachable || typeof register !== 'string' || !REGISTERS.includes(register)) {
+        return send({ error: 'Enter the owner’s name, an email or phone number to reach them, and the store’s register.' }, 400);
       }
       const res = await db.execute({
         sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, owner_phone, register, status, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'requested', ?8
