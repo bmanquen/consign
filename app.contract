@@ -295,6 +295,8 @@ component App
     after(4000, dismissUndo)
   task suggestPaused key=newStore.trim()
     after(300, suggestTyped)
+  task leaveAdmin when signedIn and nav.tab == "admin" and not pending(role) and not failed(role) and not role.admin
+    after(1, leaveAdminTab)
   task askPaused key=askStore.trim()
     after(300, suggestAsked)
   derive askHits = askSuggested.query == askFor ? askSuggested.names : []
@@ -302,7 +304,7 @@ component App
   derive askChips = askHits.filter(h => h.name.toLowerCase() != askStore.trim().toLowerCase())
   derive waitingRequests = queue.filter(q => isOpen(q.status))
   derive doneRequests = queue.filter(q => not isOpen(q.status))
-  derive shownTabs = nav.tabs.filter(x => x.name != "admin" or role.admin or nav.tab == "admin")
+  derive shownTabs = nav.tabs.filter(x => x.name != "admin" or role.admin)
   derive stackedTabs = host.web and media.width < 560
   derive shownRequests = myRequests.filter(q => q.status != "declined" or myRequests.filter(r => r.at > q.at and r.store.toLowerCase() == q.store.toLowerCase()).length == 0)
   derive askReady = askStore.trim().length >= 2
@@ -413,6 +415,8 @@ component App
   action copyLink(url: string)
     send copied = copyText(url)
     copiedLink = url
+  action leaveAdminTab
+    nav = select(nav, "stock")
   action tab(name: string)
     nav = select(nav, name)
   action follow(url: string)
@@ -593,7 +597,7 @@ component App
       display="flex" flex-direction="column" color-scheme="light" background-color="surface" status-bar-style=(android ? "dark-content" : "auto")
       // The tabs stay in the tree while signed out, hidden, so the routes keep their panels.
       column flex=1 min-height=0 position="relative" display=(signedIn ? "flex" : "none")
-        for t in shownTabs key=t.name
+        for t in nav.tabs.filter(x => x.name != "admin" or role.admin or nav.tab == "admin") key=t.name
           column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0
             for e in t.stack key=e.id
               if e.name == "pick"
