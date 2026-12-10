@@ -13,13 +13,19 @@ test "a password signs in; a wrong one is refused; sign-out asks first"
   clock settle
   expect state email == "admin@example.com"
   expect tree missing "upgrade"
-  tap "no-stores"
-  expect text "signed-in-as" == "Signed in as admin@example.com"
+  tap "tab-account"
+  clock settle
+  expect tree missing "open-queue-count"
+  expect text "signed-in-as" == "admin@example.com"
+  tap "tab-account"
+  clock settle
   tap "sign-out"
   clock settle
   tap "sign-out-cancel"
   clock settle
   expect state email == "admin@example.com"
+  tap "tab-account"
+  clock settle
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
@@ -44,6 +50,8 @@ test "a code sent by email sets a new password, which then signs in"
   clock data
   clock settle
   expect state email == "admin@example.com"
+  tap "tab-account"
+  clock settle
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
@@ -65,7 +73,8 @@ test "Delete Account asks for the password, says why when it fails, and signs ou
   tap "sign-in"
   clock data
   clock settle
-  tap "no-stores"
+  tap "tab-account"
+  clock settle
   // Nothing to press until the password is typed.
   tap "delete-account"
   clock settle
@@ -231,7 +240,7 @@ test "add stores and products, delete a product"
   expect state newStore == "downtown"
   expect state stores.items.length == 1
   type "new-stores" ""
-  expect tree missing "add-note-stores"
+  expect text "add-note-stores" == ""
   tap "tab-products"
   type "new-products" "House Blend"
   tap "add-products"
@@ -294,6 +303,8 @@ test "a store and a product added offline take taps and a typed count, and reach
   expect state current == "02e47184-74e9-4153-bcc4-3d9213f0938d"
   expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
   // Another device sees them under the server's IDs.
+  tap "tab-account"
+  clock settle
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
@@ -383,6 +394,8 @@ test "a typed count the server refused offers no Undo, and signing out forgets t
   expect text "notice" == "That product or store was removed. The list is up to date now."
   // Undo sends the difference, which the server would refuse too.
   expect tree missing "undo-toast"
+  tap "tab-account"
+  clock settle
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
@@ -457,6 +470,8 @@ test "offline taps count in the store's totals; signing out warns and forgets th
   clock data
   expect text "count-1" == "3"
   expect state stores.items.0.low == 1
+  tap "tab-account"
+  clock settle
   tap "sign-out"
   clock settle
   expect text "sign-out-message" == "2 changes on this device haven’t reached the server yet and will be lost."
@@ -559,12 +574,12 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "sign-in"
   clock data
   clock settle
-  tap "tab-stores"
+  tap "tab-account"
   clock data
-  tap "open-admin"
+  tap "open-businesses"
   clock settle
   clock data
-  expect tree missing "remove-admin@example.com"
+  expect tree missing "person-admin@example.com-delete"
   type "new-org" "Farm"
   tap "add-org"
   clock data
@@ -576,7 +591,7 @@ test "the admin adds a business and a person, who signs in to its stores and add
   clock data
   expect state orgList.orgs.0.people.0.email == "jo@farm.example"
   expect state orgList.orgs.0.people.0.role == "owner"
-  tap "remove-jo@farm.example"
+  tap "person-jo@farm.example-delete"
   clock settle
   tap "remove-person-cancel"
   clock data
@@ -586,7 +601,7 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "add-person-Farm"
   clock data
   expect state orgList.orgs.0.people.length == 2
-  tap "remove-sam@farm.example"
+  tap "person-sam@farm.example-delete"
   clock settle
   tap "remove-person-confirm"
   clock data
@@ -595,7 +610,13 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "link-Farm-Airport"
   clock data
   expect state orgList.orgs.0.stores.0.linked == true
-  tap "tab-stock"
+  back
+  clock settle
+  tap "tab-stores"
+  clock settle
+  tap "open-requests"
+  clock settle
+  tap "tab-account"
   clock settle
   tap "sign-out"
   clock settle
@@ -614,9 +635,14 @@ test "the admin adds a business and a person, who signs in to its stores and add
   expect state products.items.length == 0
   expect state stores.items.length == 1
   expect text "store-name" == "Airport"
+  tap "tab-account"
+  clock settle
+  expect text "signed-in-as" == "jo@farm.example"
+  expect state nav.tabs.2.stack.length == 1
+  expect tree missing "open-queue"
+  expect tree missing "open-businesses"
   tap "tab-stores"
   clock data
-  expect tree missing "open-admin"
   type "new-stores" "dow"
   clock +200
   type "new-stores" "down"
@@ -630,3 +656,103 @@ test "the admin adds a business and a person, who signs in to its stores and add
   clock +10000
   clock data
   expect state stores.items.length == 2
+
+test "a business asks for a store, which the admin marks synced from the Admin tab"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-stores"
+  clock data
+  tap "open-requests"
+  clock settle
+  expect tree missing "ask-owner"
+  type "ask-store" "Green Co-op"
+  type "ask-owner" "Pat Owner"
+  expect text "request-note" == "Add the owner’s name and an email or phone number."
+  type "ask-email" "pat@coop.example"
+  type "ask-phone" "555-010-2030"
+  type "ask-register" "clover"
+  expect text "request-note" == ""
+  tap "send-request"
+  clock data
+  expect state askStore == ""
+  expect text "request-status-Green Co-op" == "Requested"
+  type "ask-store" "green co-op"
+  type "ask-owner" "Pat Owner"
+  type "ask-email" "pat@coop.example"
+  tap "send-request"
+  clock data
+  expect text "request-note" == "You already asked for “green co-op”."
+  tap "tab-account"
+  clock settle
+  clock data
+  expect text "open-queue-count" == "1 waiting"
+  tap "open-queue"
+  clock settle
+  clock data
+  expect text "queue-status-Off By One-Green Co-op" == "Requested"
+  expect text "queue-email-Off By One-Green Co-op" == "pat@coop.example"
+  expect text "queue-phone-Off By One-Green Co-op" == "555-010-2030"
+  expect tree missing "copy-square-Off By One-Green Co-op"
+  tap "mark-link_sent-Off By One-Green Co-op"
+  clock data
+  expect text "queue-status-Off By One-Green Co-op" == "Link sent"
+  expect tree missing "copy-square-Off By One-Green Co-op"
+  tap "copy-clover-Off By One-Green Co-op"
+  clock data
+  expect text "copy-clover-Off By One-Green Co-op" == "Copied"
+  expect state stores.items.length == 0
+  tap "mark-connected-Off By One-Green Co-op"
+  clock data
+  expect text "queue-status-Off By One-Green Co-op" == "Synced"
+  expect state stores.items.length == 1
+  expect state stores.items.0.name == "Green Co-op"
+
+test "the admin declines with a reason, and the business fixes the request and asks again"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-stores"
+  clock data
+  tap "open-requests"
+  clock settle
+  type "ask-store" "Farm Stand"
+  type "ask-owner" "Sam"
+  type "ask-phone" "555-010-2030"
+  tap "send-request"
+  clock data
+  tap "tab-account"
+  clock settle
+  clock data
+  tap "open-queue"
+  clock settle
+  clock data
+  tap "mark-declined-Off By One-Farm Stand"
+  clock settle
+  type "decline-reason" "That number rings a fax machine."
+  tap "decline-confirm"
+  clock data
+  expect text "queue-status-Off By One-Farm Stand" == "Declined"
+  expect text "queue-reason-Off By One-Farm Stand" == "Why: That number rings a fax machine."
+  tap "tab-stores"
+  clock settle
+  clock data
+  expect text "request-status-Farm Stand" == "Declined"
+  expect text "request-reason-Farm Stand" == "That number rings a fax machine."
+  tap "ask-again-Farm Stand"
+  expect state askStore == "Farm Stand"
+  expect state askOwner == "Sam"
+  expect state askPhone == "555-010-2030"
+  type "ask-phone" "555-010-9999"
+  tap "send-request"
+  clock data
+  expect state myRequests.length == 2
+  expect state myRequests.0.status == "requested"
+  expect state myRequests.0.ownerPhone == "555-010-9999"
+  expect state myRequests.1.reason == "That number rings a fax machine."
+  expect text "request-status-Farm Stand" == "Requested"
+  expect tree missing "request-reason-Farm Stand"

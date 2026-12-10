@@ -1,5 +1,6 @@
 import type { Answer, Overlay, Result, Sources } from './app.contract.d.ts';
 import { registerSync } from '@exact/background';
+import { writeText } from '@exact/clipboard';
 
 // The server's address, fixed at build: API_BASE_URL for a deploy (Expo Hosting's /api, see
 // scripts/build-web.sh), else the local server.ts, which listens on it.
@@ -318,6 +319,55 @@ const sources: Sources = {
         };
       }),
     };
+  },
+  loadRequests: async ([code]) => {
+    if (code === '') return [];
+    const text = (v: unknown, key: string) => String(field(v, key) ?? '');
+    return ((await read(code, '/requests')) ?? []).map((r) => ({
+      id: text(r, 'id'),
+      store: text(r, 'store'),
+      ownerName: text(r, 'ownerName'),
+      ownerEmail: text(r, 'ownerEmail'),
+      ownerPhone: text(r, 'ownerPhone'),
+      register: text(r, 'register'),
+      status: text(r, 'status'),
+      reason: text(r, 'reason'),
+      at: Number(field(r, 'at') ?? 0),
+    }));
+  },
+  loadQueue: async ([code]) => {
+    if (code === '') return [];
+    const text = (v: unknown, key: string) => String(field(v, key) ?? '');
+    const absolute = (v: unknown) => (typeof v === 'string' && v ? `${API}${v}` : '');
+    return ((await read(code, '/queue')) ?? []).map((r) => ({
+      id: text(r, 'id'),
+      orgName: text(r, 'orgName'),
+      store: text(r, 'store'),
+      ownerName: text(r, 'ownerName'),
+      ownerEmail: text(r, 'ownerEmail'),
+      ownerPhone: text(r, 'ownerPhone'),
+      register: text(r, 'register'),
+      status: text(r, 'status'),
+      reason: text(r, 'reason'),
+      at: Number(field(r, 'at') ?? 0),
+      square: absolute(field(field(r, 'links'), 'square')),
+      clover: absolute(field(field(r, 'links'), 'clover')),
+    }));
+  },
+  suggestRequestNames: async ([code, query]) => {
+    if (code === '' || query.length < 2) return { query, names: [] };
+    const body = (await read(code, `/request-names?q=${encodeURIComponent(query)}`)) ?? [];
+    return { query, names: body.map((h) => ({ name: String(field(h, 'name') ?? ''), connected: field(h, 'connected') === true })) };
+  },
+  sendRequest: ([code, store, ownerName, ownerEmail, ownerPhone, register]) => post(code, '/requests', { store, ownerName, ownerEmail, ownerPhone, register }),
+  answerRequest: ([code, id, status, reason]) => post(code, `/queue/${encodeURIComponent(id)}`, { status, reason }),
+  copyText: async ([text]) => {
+    try {
+      await writeText(text);
+      return { ok: true, error: '' };
+    } catch {
+      return { ok: false, error: 'Couldn’t copy the link. Select it and copy it instead.' };
+    }
   },
   createOrg: ([code, name]) => post(code, '/orgs', { name }),
   addMember: ([code, org, email, role]) => post(code, `/orgs/${encodeURIComponent(org)}/people`, { email, role }),

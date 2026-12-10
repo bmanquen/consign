@@ -4,6 +4,7 @@
   "main": "expo-router/entry",
   "dependencies": {
     "@exact/background": "file:.exact/checkout/packages/background",
+    "@exact/clipboard": "file:.exact/checkout/packages/clipboard",
     "@libsql/client": "0.18.0",
     "better-auth": "1.7.29",
     "expo": "58.1.0",

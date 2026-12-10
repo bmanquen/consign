@@ -718,3 +718,172 @@ test('a store suggests itself by name to a business that has not added it, and a
   expect((await call('POST', '/stores', { name: 'Uptown' }, farm)).status).toBe(409);
   expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(2);
 });
+
+test('a vendor asks for a store, the admin marks it connected, and a second vendor asking for it joins the same store', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  await addVendor('dairy', 'dairy@example.com');
+  await setPassword('dairy@example.com');
+  const dairy = await signIn('dairy@example.com');
+  const token = await admin();
+  const ask = (code: string, store: string, register = 'square') =>
+    call('POST', '/requests', { store, ownerName: 'Pat Owner', ownerEmail: 'pat@coop.example', register }, code);
+  const mark = (id: string, status: string) => call('POST', `/queue/${id}`, { status }, token);
+  const storeNames = async (code: string) => (await json('GET', '/stores?ids=text', undefined, code)).map((s: { name: string }) => s.name);
+
+  expect((await ask(farm, '  Green Co-op ')).status).toBe(201);
+  expect((await ask(farm, 'green co-op')).status).toBe(409);
+  expect((await ask(dairy, 'GREEN CO-OP', 'unsure')).status).toBe(201);
+  expect(await json('GET', '/requests', undefined, farm)).toEqual([
+    { id: expect.any(String), store: 'Green Co-op', ownerName: 'Pat Owner', ownerEmail: 'pat@coop.example', ownerPhone: '', register: 'square', status: 'requested', reason: '', at: expect.any(Number) },
+  ]);
+  expect((await json('GET', '/requests', undefined, dairy)).map((r: { register: string }) => r.register)).toEqual(['unsure']);
+
+  const queue = await json('GET', '/queue', undefined, token);
+  expect(queue.map((r: { orgName: string; store: string; status: string; links: unknown }) => [r.orgName, r.store, r.status, r.links])).toEqual([
+    ['dairy', 'GREEN CO-OP', 'requested', { square: '', clover: '' }],
+    ['farm', 'Green Co-op', 'requested', { square: '', clover: '' }],
+  ]);
+  const [dairyAsk, farmAsk] = queue;
+
+  expect((await mark(farmAsk.id, 'link_sent')).status).toBe(200);
+  expect(await storeNames(farm)).toEqual([]);
+  const sent = (await json('GET', '/queue', undefined, token)).find((r: { id: string }) => r.id === farmAsk.id);
+  expect(sent.status).toBe('link_sent');
+  expect(sent.links.square).toMatch(/^\/square\/connect\?link=/);
+  expect(sent.links.clover).toMatch(/^\/clover\/connect\?link=/);
+
+  expect((await mark(farmAsk.id, 'connected')).status).toBe(200);
+  expect(await storeNames(farm)).toEqual(['Green Co-op']);
+  expect(await storeNames(dairy)).toEqual([]);
+  expect((await json('GET', '/requests', undefined, farm))[0].status).toBe('connected');
+
+  const linkedStore = (link: string) => decodeURIComponent(link.split('link=')[1] ?? '').split('.')[0];
+  const dairyLinks = (await json('GET', '/queue', undefined, token)).find((r: { id: string }) => r.id === dairyAsk.id).links;
+  expect(linkedStore(dairyLinks.clover)).toBe(linkedStore(sent.links.square));
+  expect((await mark(dairyAsk.id, 'manual')).status).toBe(200);
+  expect(await storeNames(dairy)).toEqual(['Green Co-op']);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(1);
+  expect((await ask(farm, 'green co-op')).status).toBe(201);
+});
+
+test('a declined request links nobody, and nobody but the admin reads or changes the queue', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  const token = await admin();
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'sam@stand.example', register: 'clover' }, farm)).status).toBe(201);
+  const [ask] = await json('GET', '/requests', undefined, farm);
+  for (const code of ['team', farm]) {
+    expect((await call('GET', '/queue', undefined, code)).status).toBe(403);
+    expect((await call('POST', `/queue/${ask.id}`, { status: 'connected' }, code)).status).toBe(403);
+  }
+  expect(await json('GET', '/requests')).toEqual([]);
+  expect((await call('POST', `/queue/${ask.id}`, { status: 'done' }, token)).status).toBe(400);
+  expect((await call('POST', '/queue/nope', { status: 'connected' }, token)).status).toBe(409);
+  expect((await call('POST', `/queue/${ask.id}`, { status: 'link_sent' }, token)).status).toBe(200);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(1);
+  expect((await call('POST', `/queue/${ask.id}`, { status: 'declined', reason: 'No owner reply.' }, token)).status).toBe(200);
+  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([]);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(0);
+  expect(await json('GET', `/store-names?q=stand`, undefined, farm)).toEqual([]);
+  await addVendor('dairy', 'dairy@example.com');
+  await setPassword('dairy@example.com');
+  const dairy = await signIn('dairy@example.com');
+  for (const code of [farm, dairy]) await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'sam@stand.example', register: 'clover' }, code);
+  const open = (await json('GET', '/queue', undefined, token)).filter((r: { status: string }) => r.status === 'requested');
+  for (const r of open) await call('POST', `/queue/${r.id}`, { status: 'link_sent' }, token);
+  await call('POST', `/queue/${open[0].id}`, { status: 'connected' }, token);
+  await call('POST', `/queue/${open[1].id}`, { status: 'declined', reason: 'No owner reply.' }, token);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(1);
+  expect((await json('GET', '/requests', undefined, farm))[0].status).toBe('declined');
+  for (const body of [
+    { store: '', ownerName: 'Sam', ownerEmail: 'sam@stand.example', register: 'clover' },
+    { store: 'x'.repeat(101), ownerName: 'Sam', ownerEmail: 'sam@stand.example', register: 'clover' },
+    { store: 'Stand', ownerName: ' ', ownerEmail: 'sam@stand.example', register: 'clover' },
+    { store: 'Stand', ownerName: 'Sam', ownerEmail: 'not an email', register: 'clover' },
+    { store: 'Stand', ownerName: 'Sam', ownerEmail: 'sam@stand.example', register: 'toast' },
+  ]) {
+    expect((await call('POST', '/requests', body, farm)).status).toBe(400);
+  }
+});
+
+test('declining needs a reason, which the business reads before asking again', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  const token = await admin();
+  const ask = () => call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, farm);
+  expect((await ask()).status).toBe(201);
+  const [first] = await json('GET', '/queue', undefined, token);
+  for (const reason of [undefined, '   ', 'x'.repeat(501), 7]) {
+    expect((await call('POST', `/queue/${first.id}`, { status: 'declined', reason }, token)).status).toBe(400);
+  }
+  expect((await json('GET', '/requests', undefined, farm))[0].status).toBe('requested');
+  expect((await call('POST', `/queue/${first.id}`, { status: 'declined', reason: '  That number rings a fax machine. ' }, token)).status).toBe(200);
+  expect((await json('GET', '/requests', undefined, farm)).map((r: { status: string; reason: string }) => [r.status, r.reason])).toEqual([['declined', 'That number rings a fax machine.']]);
+  expect((await json('GET', '/queue', undefined, token))[0].reason).toBe('That number rings a fax machine.');
+  expect((await ask()).status).toBe(201);
+  expect((await json('GET', '/requests', undefined, farm)).map((r: { status: string; reason: string }) => [r.status, r.reason])).toEqual([
+    ['requested', ''],
+    ['declined', 'That number rings a fax machine.'],
+  ]);
+});
+
+test('a business asking for a store whose register is connected gets it at once, with no owner details', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  await addVendor('cafe', 'cafe@example.com');
+  await setPassword('cafe@example.com');
+  const cafe = await signIn('cafe@example.com');
+  const token = await admin();
+  expect((await call('POST', '/requests', { store: 'Green Co-op', ownerName: 'Pat', ownerEmail: 'pat@coop.example', ownerPhone: '(555) 010-2030', register: 'square' }, farm)).status).toBe(201);
+  const [ask] = await json('GET', '/queue', undefined, token);
+  expect(ask.ownerPhone).toBe('(555) 010-2030');
+  await call('POST', `/queue/${ask.id}`, { status: 'link_sent' }, token);
+  const names = (q: string, code: string) => json('GET', `/request-names?q=${encodeURIComponent(q)}`, undefined, code);
+  expect(await names('green', cafe)).toEqual([{ name: 'Green Co-op', connected: false }]);
+  expect((await call('POST', '/requests', { store: 'green co-op', register: 'unsure' }, cafe)).status).toBe(400);
+  const [store] = (await db.execute('SELECT id FROM stores')).rows;
+  await db.execute({ sql: "INSERT INTO square_connections VALUES ('m1', 'a', 'r', '2030-01-01', 0, ?)", args: [String(store.id)] });
+  await call('POST', `/queue/${ask.id}`, { status: 'connected' }, token);
+  expect(await names('green', farm)).toEqual([{ name: 'Green Co-op', connected: true }]);
+  expect(await names('green', cafe)).toEqual([{ name: 'Green Co-op', connected: true }]);
+  expect((await call('POST', '/requests', { store: 'green co-op' }, cafe)).status).toBe(201);
+  expect(await json('GET', '/requests', undefined, cafe)).toEqual([
+    { id: expect.any(String), store: 'Green Co-op', ownerName: '', ownerEmail: '', ownerPhone: '', register: 'square', status: 'connected', reason: '', at: expect.any(Number) },
+  ]);
+  expect((await json('GET', '/stores?ids=text', undefined, cafe)).map((s: { name: string }) => s.name)).toEqual(['Green Co-op']);
+  expect((await call('POST', '/requests', { store: 'Green Co-op' }, cafe)).status).toBe(409);
+  await call('DELETE', '/orgs/cafe/stores/' + String(store.id), undefined, token);
+  expect((await call('POST', '/requests', { store: 'Green Co-op' }, cafe)).status).toBe(201);
+  expect((await json('GET', '/stores?ids=text', undefined, cafe)).map((s: { name: string }) => s.name)).toEqual(['Green Co-op']);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'sam@stand.example', ownerPhone: 'call me', register: 'clover' }, cafe)).status).toBe(400);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', register: 'clover' }, cafe)).status).toBe(400);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerEmail: 'not an email', ownerPhone: '555-010-2030', register: 'clover' }, cafe)).status).toBe(400);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, cafe)).status).toBe(201);
+  expect((await json('GET', '/requests', undefined, cafe)).find((r: { store: string }) => r.store === 'Farm Stand')).toMatchObject({ ownerEmail: '', ownerPhone: '555-010-2030' });
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(1);
+});
+
+test('a synced store always suggests itself by its exact name, and joining it answers the business’s open request', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  for (const name of ['A Market', 'B Market', 'C Market', 'D Market', 'E Market', 'Market']) await addStore(name);
+  const market = String((await db.execute("SELECT id FROM stores WHERE name = 'Market'")).rows[0].id);
+  expect((await call('POST', '/requests', { store: 'market', ownerName: 'Pat', ownerEmail: 'pat@market.example', register: 'square' }, farm)).status).toBe(201);
+  await db.execute({ sql: "INSERT INTO square_connections VALUES ('m1', 'a', 'r', '2030-01-01', 0, ?)", args: [market] });
+  const hits = await json('GET', '/request-names?q=Market', undefined, farm);
+  expect(hits).toHaveLength(5);
+  expect(hits[0]).toEqual({ name: 'Market', connected: true });
+  const [open] = await json('GET', '/requests', undefined, farm);
+  const joined = await call('POST', '/requests', { store: 'Market' }, farm);
+  expect(joined.status).toBe(201);
+  expect((await joined.json()).id).toBe(open.id);
+  expect((await json('GET', '/requests', undefined, farm)).map((r: { id: string; store: string; status: string }) => [r.id, r.store, r.status])).toEqual([[open.id, 'Market', 'connected']]);
+  expect((await json('GET', '/stores?ids=text', undefined, farm)).map((s: { id: string }) => s.id)).toEqual([market]);
+  expect((await call('POST', '/requests', { store: 'Market' }, farm)).status).toBe(409);
+});

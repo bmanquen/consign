@@ -78,6 +78,7 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
       ...unplaced,
       'CREATE TABLE IF NOT EXISTS org_stores (org_id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, store_id))',
       'CREATE TABLE IF NOT EXISTS store_aliases (org_id TEXT NOT NULL, id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, id))',
+      `CREATE TABLE IF NOT EXISTS store_requests (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, store TEXT NOT NULL, owner_name TEXT NOT NULL, owner_email TEXT NOT NULL, owner_phone TEXT NOT NULL DEFAULT '', register TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', store_id TEXT, at INTEGER NOT NULL)`,
       ...(linked.rows.length ? [] : [{ sql: 'INSERT OR IGNORE INTO org_stores SELECT ?, id FROM stores', args: [OFF_BY_ONE] }]),
       { sql: "INSERT INTO organization (id, name, slug, createdAt) VALUES (?1, 'Off By One', 'off-by-one', ?2) ON CONFLICT DO NOTHING", args: [OFF_BY_ONE, now] },
       { sql: 'UPDATE products SET org_id = ? WHERE org_id IS NULL', args: [OFF_BY_ONE] },
