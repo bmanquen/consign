@@ -227,7 +227,7 @@ component App
   resource askSuggested = suggestRequestNames(code, askFor) when top(nav).name == "requests" as shape RequestNames else empty()
   resource queue = loadQueue(code) when role.admin and nav.tab == "account" as shape QueueItem[] else empty()
   mutation requested as shape Reply refreshes myRequests, queue then afterRequest
-  mutation answered as shape Reply refreshes queue, orgList, stores then afterAnswer
+  mutation answered as shape Reply refreshes queue, orgList, stores
   mutation copied as shape Reply
   resource page = exactPage() as shape Page
   derive android = page.platform == "android"
@@ -395,8 +395,6 @@ component App
     showModal("decline")
   action editDeclineReason(v: string)
     declineReason = v
-  action afterAnswer
-    declineReason = ""
   action decline
     if declineReason.trim() != ""
       send answered = answerRequest(code, declineId, "declined", declineReason.trim())
