@@ -8,6 +8,7 @@ import { OFF_BY_ONE } from './db';
 import { seal, tokenKey, unseal } from './tokens';
 
 const MAX_COUNT = 1_000_000;
+const MAX_NAME = 100;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
 const LOW = 3;
 const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
@@ -188,61 +189,70 @@ async function square(req: Request, path: string, db: Client, signing: string): 
     const body: Record<string, unknown> = await listed.json().catch(() => ({}));
     if (!listed.ok || !Array.isArray(body.locations)) return failed();
     const open = body.locations.filter((l): l is SquareLocation => isSquareLocation(l) && l.status === 'ACTIVE');
-    const placed = new Map(
-      (await db.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ?", args: [merchant] })).rows.map((r) => [String(r.location), String(r.id)]),
-    );
-    const stores = (await db.execute('SELECT id, name, register FROM stores')).rows.map((r) => ({ id: String(r.id), name: String(r.name), register: r.register }));
-    const named = stores.find((s) => s.id === store)?.name ?? '';
-    const free = open.filter((l) => (placed.get(l.id) ?? store) === store);
-    const own = free.find((l) => placed.get(l.id) === store) ?? free.find((l) => l.name === named) ?? free.find((l) => sameName(l.name, named)) ?? free[0];
     const elsewhere = "EXISTS (SELECT 1 FROM stores WHERE register = 'square' AND register_location_id = ?1)";
-    const taken = new Set(stores.map((s) => s.name.trim().toLowerCase()));
-    const unsynced = stores.filter((s) => s.register === null && s.id !== store);
-    const added = open
-      .filter((l) => l !== own && !placed.has(l.id))
-      .map((l) => {
-        const match = unsynced.findIndex((s) => sameName(s.name, l.name));
-        if (match >= 0) return { location: l.id, store: unsynced.splice(match, 1)[0].id, name: '' };
-        const base = l.name.trim().slice(0, 100);
-        let name = base;
-        for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
-        taken.add(name.toLowerCase());
-        return { location: l.id, store: crypto.randomUUID(), name };
+    for (let attempt = 1; ; attempt++) {
+      const placed = new Map(
+        (await db.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ?", args: [merchant] })).rows.map((r) => [String(r.location), String(r.id)]),
+      );
+      const stores = (await db.execute('SELECT id, name, register FROM stores')).rows.map((r) => ({ id: String(r.id), name: String(r.name), register: r.register }));
+      const named = stores.find((s) => s.id === store)?.name ?? '';
+      const free = open.filter((l) => (placed.get(l.id) ?? store) === store);
+      const own = free.find((l) => placed.get(l.id) === store) ?? free.find((l) => l.name === named) ?? free.find((l) => sameName(l.name, named)) ?? free[0];
+      if (!own) return page('This Square account has no open location left for this store, so nothing was connected. Ask Consign for help.', 409, clear);
+      const taken = new Set(stores.map((s) => s.name.trim().toLowerCase()));
+      const unsynced = stores.filter((s) => s.register === null && s.id !== store);
+      const added = open
+        .filter((l) => l !== own && !placed.has(l.id))
+        .map((l) => {
+          const match = unsynced.findIndex((s) => sameName(s.name, l.name));
+          if (match >= 0) return { location: l.id, store: unsynced.splice(match, 1)[0].id, name: '' };
+          const base = l.name.trim();
+          let name = base.slice(0, MAX_NAME);
+          for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base.slice(0, MAX_NAME - ` ${n}`.length)} ${n}`;
+          taken.add(name.toLowerCase());
+          return { location: l.id, store: crypto.randomUUID(), name };
+        });
+      // Approving again replaces the tokens.
+      await db.batch(
+        [
+          {
+            sql: `INSERT INTO square_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                  ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = ?6`,
+            args: [merchant, await seal(key, access), await seal(key, refresh), expires, Date.now(), store],
+          },
+          {
+            sql: `UPDATE stores SET register = 'square', register_merchant_id = ?2,
+                    register_location_id = CASE WHEN EXISTS (SELECT 1 FROM stores WHERE register = 'square' AND register_location_id = ?1 AND id != ?3) THEN NULL ELSE ?1 END
+                  WHERE id = ?3`,
+            args: [own.id, merchant, store],
+          },
+          ...added.flatMap((a) =>
+            a.name
+              ? [
+                  {
+                    sql: `INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) SELECT ?3, ?4, 'square', ?2, ?1
+                          WHERE NOT ${elsewhere} AND NOT EXISTS (SELECT 1 FROM stores WHERE lower(trim(name)) = lower(?4))`,
+                    args: [a.location, merchant, a.store, a.name],
+                  },
+                ]
+              : [
+                  {
+                    sql: `UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3 AND register IS NULL AND NOT ${elsewhere}`,
+                    args: [a.location, merchant, a.store],
+                  },
+                  ...answerRequests(a.store),
+                ],
+          ),
+          ...answerRequests(store),
+        ],
+        'write',
+      );
+      const left = await db.execute({
+        sql: "SELECT 1 FROM json_each(?) l WHERE NOT EXISTS (SELECT 1 FROM stores WHERE register = 'square' AND register_location_id = l.value)",
+        args: [JSON.stringify(open.map((l) => l.id))],
       });
-    // Approving again replaces the tokens.
-    await db.batch(
-      [
-        {
-          sql: `INSERT INTO square_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = ?6`,
-          args: [merchant, await seal(key, access), await seal(key, refresh), expires, Date.now(), store],
-        },
-        {
-          sql: `UPDATE stores SET register = 'square', register_merchant_id = ?2,
-                  register_location_id = CASE WHEN EXISTS (SELECT 1 FROM stores WHERE register = 'square' AND register_location_id = ?1 AND id != ?3) THEN NULL ELSE ?1 END
-                WHERE id = ?3`,
-          args: [own?.id ?? null, merchant, store],
-        },
-        ...added.flatMap((a) =>
-          a.name
-            ? [
-                {
-                  sql: `INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) SELECT ?3, ?4, 'square', ?2, ?1 WHERE NOT ${elsewhere}`,
-                  args: [a.location, merchant, a.store, a.name],
-                },
-              ]
-            : [
-                {
-                  sql: `UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3 AND register IS NULL AND NOT ${elsewhere}`,
-                  args: [a.location, merchant, a.store],
-                },
-                ...answerRequests(a.store),
-              ],
-        ),
-        ...answerRequests(store),
-      ],
-      'write',
-    );
+      if (!left.rows.length || attempt === 3) break;
+    }
   } catch {
     return failed();
   }

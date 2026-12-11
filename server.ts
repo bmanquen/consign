@@ -32,7 +32,7 @@ const server = { auth, teamCode: test ? 'test-code' : process.env.TEAM_CODE, adm
 
 await migrate(db);
 await migrateAccounts(db, auth, server.adminEmail);
-if (process.env.TOKEN_KEY) await sealTokens(db, process.env.TOKEN_KEY);
+if (process.env.TOKEN_KEY) await sealTokens(db, process.env.TOKEN_KEY).catch((e) => console.error('server.ts: sealing Square and Clover tokens failed', e));
 if (test) {
   const ctx = await auth.$context;
   const admin = await ctx.internalAdapter.findUserByEmail('admin@example.com');
