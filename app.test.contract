@@ -884,3 +884,10 @@ test "the admin copies a business's invite link"
   clock data
   expect text "invite-Off By One" == "Copied Invite Link"
   expect tree has "invite-link-Off By One"
+
+test "an invite link that can't load says so instead of a blank business"
+  at "/join/test-invite"
+  fail fetch "http://127.0.0.1:8787"
+  clock data
+  expect text "sign-in-prompt" == "Can’t reach the server. Check your connection and try again."
+  expect disabled "send-code"

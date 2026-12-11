@@ -5,6 +5,7 @@
 // tables in the same Turso database, made by `migrate` in db.ts.
 import type { Client } from '@libsql/client/web';
 import { betterAuth } from 'better-auth';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { bearer, emailOTP, organization } from 'better-auth/plugins';
 import { dialect } from './db';
 
@@ -57,6 +58,11 @@ export const makeAuth = (db: Client, { secret, send, fixedCode }: AuthOptions) =
     // In the database, since Workers isolates don't share memory: someone can't ask for codes in a loop,
     // or guess a password through Delete Account with a stolen session.
     rateLimit: { enabled: true, storage: 'database', modelName: 'rate_limit', customRules: { '/email-otp/send-verification-otp': { window: 60, max: 3 }, '/delete-user': { window: 60, max: 5 } } },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path.startsWith('/organization')) throw new APIError('NOT_FOUND');
+      }),
+    },
     plugins: [
       emailOTP({
         // Only people a business added get a code; anyone else gets the same answer and no email.

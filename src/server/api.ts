@@ -511,12 +511,15 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
     });
     if (!claimed.rowsAffected) return send({ error: NO_INVITE }, 404);
   }
+  const release = async () => {
+    if (invite) await db.execute({ sql: "UPDATE invitation SET status = 'pending', email = '' WHERE id = ? AND email = ? AND status = 'accepted'", args: [invite.id, email] });
+  };
   const reset = await auth('reset-password', { email, otp, password });
   if (!reset.ok) {
-    if (invite) await db.execute({ sql: "UPDATE invitation SET status = 'pending', email = '' WHERE id = ? AND email = ? AND status = 'accepted'", args: [invite.id, email] });
+    await release();
     return reset;
   }
-  await db.batch(
+  const added = await db.batch(
     [
       ...(invite
         ? []
@@ -535,9 +538,11 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
       },
     ],
     'write',
-  );
-  const member = await db.execute({ sql: 'SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ? AND m.organizationId = ?', args: [email, org] });
-  return member.rows.length ? send({ ok: true }) : send({ error: `${business} is already in Consign. Ask its owner for an invite link.` }, 409);
+  ).then(() => true, () => false);
+  const member = added ? await db.execute({ sql: 'SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ? AND m.organizationId = ?', args: [email, org] }) : undefined;
+  if (member?.rows.length) return send({ ok: true });
+  await release();
+  return added ? send({ error: `${business} is already in Consign. Ask its owner for an invite link.` }, 409) : send({ error: 'The server had a problem. Try again.' }, 500);
 }
 
 export type Server = {

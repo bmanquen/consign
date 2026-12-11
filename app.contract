@@ -285,6 +285,10 @@ component App
     ? `Enter the code we sent to ${codeSentTo} and choose a password.`
     : joining and invite.error != ""
     ? invite.error
+    : joining and invite.business == "" and failed(invite)
+    ? "Can’t reach the server. Check your connection and try again."
+    : joining and invite.business == ""
+    ? "Opening your invite…"
     : joining
     ? `Join ${invite.business} on Consign. We’ll email you a code to set your password.`
     : signingUp

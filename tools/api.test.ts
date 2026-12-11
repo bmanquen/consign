@@ -1084,3 +1084,33 @@ test('an invite link lets one person join its business, once, until it expires',
     setSystemTime();
   }
 });
+
+test("a business owner can't rename, delete or invite through Better Auth's own organization endpoints", async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  for (const [path, body] of [
+    ['/auth/organization/update', { organizationId: 'farm', data: { name: 'off by one' } }],
+    ['/auth/organization/delete', { organizationId: 'farm' }],
+    ['/auth/organization/create', { name: 'Second', slug: 'second' }],
+    ['/auth/organization/invite-member', { organizationId: 'farm', email: 'x@y.example', role: 'owner' }],
+  ] satisfies [string, unknown][]) {
+    expect([path, (await call('POST', path, body, farm)).status]).toEqual([path, 404]);
+  }
+  expect((await db.execute('SELECT id, name FROM organization ORDER BY id')).rows.map((r) => [r.id, r.name])).toEqual([['farm', 'farm'], ['offbyone', 'Off By One']]);
+});
+
+test('an invite stays usable when adding the person to its business fails', async () => {
+  const token = await admin();
+  await json('POST', '/orgs', { name: 'Sheets Farm' }, token);
+  const farm = (await json('GET', '/orgs', undefined, token)).orgs.find((o: { name: string }) => o.name === 'Sheets Farm');
+  const invite = await json('POST', `/orgs/${farm.id}/invite`, {}, token);
+  expect((await call('POST', '/signup/code', { email: 'jo@farm.example', invite: invite.id }, '')).status).toBe(200);
+  await db.execute("CREATE TRIGGER fail_member BEFORE INSERT ON member BEGIN SELECT RAISE(ABORT, 'down'); END");
+  expect((await call('POST', '/signup', { email: 'jo@farm.example', otp: mail['jo@farm.example'], password: PASSWORD, invite: invite.id }, '')).status).toBe(500);
+  await db.execute('DROP TRIGGER fail_member');
+  expect(await json('GET', `/invites/${invite.id}`, undefined, '')).toEqual({ business: 'Sheets Farm' });
+  expect((await call('POST', '/signup/code', { email: 'jo@farm.example', invite: invite.id }, '')).status).toBe(200);
+  expect((await call('POST', '/signup', { email: 'jo@farm.example', otp: mail['jo@farm.example'], password: PASSWORD, invite: invite.id }, '')).status).toBe(200);
+  expect(await json('GET', '/me', undefined, await signIn('jo@farm.example'))).toEqual({ admin: false });
+});
