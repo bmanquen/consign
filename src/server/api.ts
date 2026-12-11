@@ -199,9 +199,29 @@ async function square(req: Request, path: string, db: Client, signing: string): 
       const target = stores.find((s) => s.id === store);
       if (!target) return expired();
       const named = target.name;
-      const free = open.filter((l) => (placed.get(l.id) ?? store) === store);
-      const own = free.find((l) => placed.get(l.id) === store) ?? free.find((l) => l.name === named) ?? free.find((l) => sameName(l.name, named)) ?? free[0];
+      const orphans = [...placed.values()].includes(store)
+        ? new Set<string>()
+        : new Set(
+            (
+              await tx.execute({
+                sql: "SELECT id FROM stores s WHERE register = 'square' AND register_merchant_id = ?1 AND id != ?2 AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = s.id)",
+                args: [merchant, store],
+              })
+            ).rows.map((r) => String(r.id)),
+          );
+      const free = open.filter((l) => {
+        const at = placed.get(l.id) ?? store;
+        return at === store || orphans.has(at);
+      });
+      const own =
+        free.find((l) => placed.get(l.id) === store) ??
+        free.find((l) => l.name === named) ??
+        free.find((l) => sameName(l.name, named)) ??
+        free.find((l) => !placed.has(l.id)) ??
+        free[0];
       if (!own) return page('This Square account has no open location left for this store, so nothing was connected. Ask Consign for help.', 409, clear);
+      const replaced = placed.get(own.id);
+      const emptied = replaced && replaced !== store ? [replaced] : [];
       const taken = new Set(stores.map((s) => s.name.trim().toLowerCase()));
       const added = open
         .filter((l) => l !== own && !placed.has(l.id))
@@ -218,6 +238,12 @@ async function square(req: Request, path: string, db: Client, signing: string): 
                 ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = ?6`,
           args: [merchant, sealedAccess, sealedRefresh, expires, Date.now(), store],
         },
+        ...emptied.flatMap((id) => [
+          { sql: 'UPDATE store_requests SET store_id = ?2 WHERE store_id = ?1', args: [id, store] },
+          { sql: 'DELETE FROM stock WHERE store_id = ?', args: [id] },
+          { sql: 'DELETE FROM store_aliases WHERE store_id = ?', args: [id] },
+          { sql: 'DELETE FROM stores WHERE id = ?', args: [id] },
+        ]),
         { sql: "UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3", args: [own.id, merchant, store] },
         ...added.map((a) => ({
           sql: "INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) VALUES (?3, ?4, 'square', ?2, ?1)",

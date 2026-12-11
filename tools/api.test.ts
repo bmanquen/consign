@@ -419,6 +419,58 @@ test('Square accounts approved at once never make two stores with one name, and 
   expect((await db.execute("SELECT name FROM stores WHERE register_location_id LIKE 'down%' ORDER BY name")).rows.map((r) => String(r.name))).toEqual(['Downtown', 'Downtown 2', 'Downtown 3', 'Downtown 4']);
 });
 
+test('a store whose location another approval filed under a new store claims it back through its own link', async () => {
+  Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const coOp = await connectLinks();
+  await addStore('Airport');
+  await db.execute("INSERT INTO store_requests VALUES ('q1', 'offbyone', 'Airport', 'Ann', 'ann@example.com', '', 'square', 'link_sent', '', '2', 0)");
+  const airportLinks: { square: string } = await json('GET', '/stores/2/connect', undefined, await admin());
+  const approve = async (link: string, locations: Location[]) => {
+    const start = await get(link);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = squareAnswers(locations);
+    try {
+      return (await get(`/square/callback?code=c&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const airport = { id: 'L2', name: 'Airport', status: 'ACTIVE' };
+  expect(await approve(coOp.square, [CO_OP, airport])).toBe(200);
+  expect(await registers()).toEqual([['Airport 2', 'square', 'M1', 'L2'], ['Co-op', 'square', 'M1', 'L1']]);
+  expect(await approve(airportLinks.square, [CO_OP, airport])).toBe(200);
+  expect(await registers()).toEqual([['Airport', 'square', 'M1', 'L2'], ['Co-op', 'square', 'M1', 'L1']]);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(2);
+  expect((await db.execute("SELECT status FROM store_requests WHERE id = 'q1'")).rows[0].status).toBe('connected');
+  expect(await approve(coOp.square, [CO_OP, airport])).toBe(200);
+  expect(await registers()).toEqual([['Airport', 'square', 'M1', 'L2'], ['Co-op', 'square', 'M1', 'L1']]);
+});
+
+test('a location filed under a store a business already uses stays there', async () => {
+  Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const coOp = await connectLinks();
+  await addStore('Airport');
+  const airportLinks: { square: string } = await json('GET', '/stores/2/connect', undefined, await admin());
+  const approve = async (link: string) => {
+    const start = await get(link);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = squareAnswers([CO_OP, { id: 'L2', name: 'Airport', status: 'ACTIVE' }]);
+    try {
+      return (await get(`/square/callback?code=c&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  expect(await approve(coOp.square)).toBe(200);
+  expect((await call('POST', '/requests', { store: 'Airport 2' })).status).toBe(201);
+  expect(await approve(airportLinks.square)).toBe(409);
+  expect(await registers()).toEqual([['Airport 2', 'square', 'M1', 'L2'], ['Co-op', 'square', 'M1', 'L1']]);
+});
+
 test('a store deleted while Square answers gets no connection and adds no stores', async () => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
