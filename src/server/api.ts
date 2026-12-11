@@ -351,6 +351,18 @@ const ADMIN_QUEUE = 'Only the admin can see and answer store requests.';
 const isPhone = (v: string) => v.length <= 30 && /^\+?[\d\s().-]*$/.test(v) && (v.match(/\d/g) ?? []).length >= 7;
 const CONNECTED_REGISTER = `CASE WHEN EXISTS (SELECT 1 FROM square_connections c WHERE c.store_id = s.id) THEN 'square'
   WHEN EXISTS (SELECT 1 FROM clover_connections c WHERE c.store_id = s.id) THEN 'clover' END`;
+const INVITE_DAYS = 7;
+const NO_INVITE = 'This invite link was already used or has expired. Ask for a new one.';
+const invited = async (db: Client, id: unknown) => {
+  if (!isKey(id)) return undefined;
+  const row = (
+    await db.execute({
+      sql: "SELECT o.id, o.name FROM invitation i JOIN organization o ON o.id = i.organizationId WHERE i.id = ? AND i.email = '' AND i.status = 'pending' AND i.expiresAt > ?",
+      args: [id, new Date().toISOString()],
+    })
+  ).rows[0];
+  return row ? { id, org: String(row.id), name: String(row.name) } : undefined;
+};
 const exists = async (db: Client, table: 'organization' | 'stores', id: string) => (await db.execute({ sql: `SELECT 1 FROM ${table} WHERE id = ?`, args: [id] })).rows.length > 0;
 
 async function orgs(db: Client, method: string, body: Record<string, unknown>, adminEmail: string, id?: string, sub?: string, subId?: string): Promise<Response> {
@@ -426,11 +438,117 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
       await db.execute({ sql: 'INSERT OR IGNORE INTO org_stores VALUES (?, ?)', args: [id, storeId] });
       return send({ ok: true });
     }
+    case 'POST :id invite': {
+      if (!id || !(await exists(db, 'organization', id))) return removed();
+      const invite = crypto.randomUUID();
+      const now = new Date();
+      await db.execute({
+        sql: "INSERT INTO invitation (id, organizationId, email, role, status, expiresAt, createdAt, inviterId) SELECT ?1, ?2, '', 'member', 'pending', ?3, ?4, id FROM user WHERE email = ?5",
+        args: [invite, id, new Date(now.getTime() + INVITE_DAYS * 86_400_000).toISOString(), now.toISOString(), adminEmail.toLowerCase()],
+      });
+      return send({ ok: true, id: invite }, 201);
+    }
     case 'DELETE :id stores :subId':
       await db.execute({ sql: 'DELETE FROM org_stores WHERE org_id = ? AND store_id = ?', args: [id ?? '', subId ?? ''] });
       return send({ ok: true });
   }
   return send({ error: 'Not found.' }, 404);
+}
+
+const SIGNUPS_PER_MINUTE = 3;
+const signupAllowed = async (db: Client, req: Request) => {
+  const ip = req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? '';
+  const now = Date.now();
+  const rs = await db.execute({
+    sql: `INSERT INTO rate_limit (id, key, count, lastRequest) VALUES (?1, ?2, 1, ?3)
+          ON CONFLICT (key) DO UPDATE SET count = CASE WHEN lastRequest <= ?3 - 60000 THEN 1 ELSE count + 1 END,
+            lastRequest = CASE WHEN lastRequest <= ?3 - 60000 THEN ?3 ELSE lastRequest END
+          RETURNING count`,
+    args: [crypto.randomUUID(), `signup:${ip}`, now],
+  });
+  return Number(rs.rows[0]?.count) <= SIGNUPS_PER_MINUTE;
+};
+
+async function signUp(req: Request, path: string, db: Client, server: Server): Promise<Response> {
+  const json: unknown = await req.json().catch(() => null);
+  const body: Record<string, unknown> = json !== null && typeof json === 'object' ? { ...json } : {};
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  if (!isEmail(email)) return send({ error: 'Enter your email address.' }, 400);
+  const joining = body.invite !== undefined && body.invite !== '';
+  const invite = joining ? await invited(db, body.invite) : undefined;
+  if (joining && !invite) return send({ error: NO_INVITE }, 404);
+  const business = typeof body.business === 'string' ? body.business.trim() : '';
+  if (!invite) {
+    if (!business || business.length > 100) return send({ error: 'Enter your business’s name, up to 100 characters.' }, 400);
+    const named = await db.execute({ sql: 'SELECT name FROM organization WHERE lower(name) = lower(?)', args: [business] });
+    if (named.rows.length) return send({ error: `${String(named.rows[0].name)} is already in Consign. Ask its owner for an invite link.` }, 409);
+  }
+  const auth = (route: string, payload: Record<string, string>) => {
+    const headers = new Headers(req.headers);
+    headers.delete('content-length');
+    return handle(new Request(new URL(`/auth/email-otp/${route}`, req.url), { method: 'POST', headers, body: JSON.stringify(payload) }), db, server);
+  };
+  const now = new Date().toISOString();
+  if (path === '/signup/code') {
+    if (!(await signupAllowed(db, req))) return send({ error: 'Too many tries. Wait a minute and try again.' }, 429);
+    await db.execute({ sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?2, ?2, 0, ?3, ?3) ON CONFLICT (email) DO NOTHING', args: [crypto.randomUUID(), email, now] });
+    return auth('send-verification-otp', { email, type: 'forget-password' });
+  }
+  const { otp, password } = body;
+  if (typeof otp !== 'string' || typeof password !== 'string') return send({ error: INVALID }, 400);
+  const checked = await auth('check-verification-otp', { email, type: 'forget-password', otp });
+  if (!checked.ok) return checked;
+  const org = invite?.org ?? crypto.randomUUID();
+  const elsewhere = async () => {
+    const rs = await db.execute({
+      sql: 'SELECT o.name FROM member m JOIN user u ON u.id = m.userId JOIN organization o ON o.id = m.organizationId WHERE u.email = ? AND m.organizationId != ? LIMIT 1',
+      args: [email, org],
+    });
+    return rs.rows.length ? send({ error: `${email} already has an account with ${String(rs.rows[0].name)}. Sign in instead.` }, 409) : undefined;
+  };
+  const taken = await elsewhere();
+  if (taken) return taken;
+  if (invite) {
+    const claimed = await db.execute({
+      sql: "UPDATE invitation SET status = 'accepted', email = ?2 WHERE id = ?1 AND email = '' AND status = 'pending' AND expiresAt > ?3",
+      args: [invite.id, email, new Date().toISOString()],
+    });
+    if (!claimed.rowsAffected) return send({ error: NO_INVITE }, 404);
+  }
+  const release = async () => {
+    if (invite) await db.execute({ sql: "UPDATE invitation SET status = 'pending', email = '' WHERE id = ? AND email = ? AND status = 'accepted'", args: [invite.id, email] });
+  };
+  const reset = await auth('reset-password', { email, otp, password });
+  if (!reset.ok) {
+    await release();
+    return reset;
+  }
+  const added = await db.batch(
+    [
+      ...(invite
+        ? []
+        : [
+            {
+              sql: `INSERT INTO organization (id, name, slug, createdAt) SELECT ?1, ?2, ?1, ?3
+                    WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2))
+                      AND NOT EXISTS (SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?4)`,
+              args: [org, business, now, email],
+            },
+          ]),
+      {
+        sql: `INSERT INTO member (id, organizationId, userId, role, createdAt)
+              SELECT ?1, ?2, u.id, CASE WHEN EXISTS (SELECT 1 FROM member WHERE organizationId = ?2) THEN 'member' ELSE 'owner' END, ?4 FROM user u
+              WHERE u.email = ?3 AND EXISTS (SELECT 1 FROM organization WHERE id = ?2) AND NOT EXISTS (SELECT 1 FROM member m WHERE m.userId = u.id)`,
+        args: [crypto.randomUUID(), org, email, now],
+      },
+    ],
+    'write',
+  ).then(() => true, () => false);
+  const member = added ? await db.execute({ sql: 'SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ? AND m.organizationId = ?', args: [email, org] }) : undefined;
+  if (member?.rows.length) return send({ ok: true });
+  await release();
+  if (!added) return send({ error: 'The server had a problem. Try again.' }, 500);
+  return (await elsewhere()) ?? send({ error: `${business} is already in Consign. Ask its owner for an invite link.` }, 409);
 }
 
 export type Server = {
@@ -469,6 +587,11 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   const signing = server.auth.options.secret;
   if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db, signing);
   if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db, signing);
+  if (req.method === 'POST' && (path === '/signup/code' || path === '/signup')) return signUp(req, path, db, server);
+  if (req.method === 'GET' && path.startsWith('/invites/')) {
+    const invite = await invited(db, path.slice('/invites/'.length));
+    return invite ? send({ business: invite.name }) : send({ error: NO_INVITE }, 404);
+  }
   // Sign-in, sign-out and account deletion: Better Auth's own endpoints, at the path it's configured for.
   // Without cookies either way: the bearer token is the only session, so no page can ride on one (CSRF).
   // One way in: a password. An emailed code only sets one (/auth/email-otp/reset-password).

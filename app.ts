@@ -5,6 +5,7 @@ import { writeText } from '@exact/clipboard';
 // The server's address, fixed at build: API_BASE_URL for a deploy (Expo Hosting's /api, see
 // scripts/build-web.sh), else the local server.ts, which listens on it.
 export const API = import.meta.env.API_BASE_URL ?? 'http://127.0.0.1:8787';
+const SITE = API.endsWith('/api') ? API.slice(0, -'/api'.length) : 'http://127.0.0.1:8765';
 // Changes wait in this on-device database until the server takes them.
 const OUTBOX = 'app:/data/outbox.db';
 export const grants = `net.fetch ${API}\nsqlite.open ${OUTBOX}\ndevice.background-sync`;
@@ -254,9 +255,9 @@ const AUTH_ERRORS: Record<string, string> = {
 async function authPost(path: string, body: unknown, code = ''): Promise<{ ok: boolean; error: string; token?: unknown }> {
   try {
     const res = await request(code, path, { method: 'POST', body: JSON.stringify(body) });
-    const got: { token?: unknown; code?: unknown } = await res.json().catch(() => ({}));
+    const got: { token?: unknown; code?: unknown; error?: unknown } = await res.json().catch(() => ({}));
     if (res.ok) return { ok: true, error: '', token: got.token };
-    const error = res.status === 429 ? 'Too many tries. Wait a minute and try again.' : AUTH_ERRORS[String(got.code)] ?? 'The server had a problem. Try again.';
+    const error = res.status === 429 ? 'Too many tries. Wait a minute and try again.' : AUTH_ERRORS[String(got.code)] ?? (typeof got.error === 'string' ? got.error : 'The server had a problem. Try again.');
     return { ok: false, error };
   } catch (e) {
     if (errCode(e) === 'bake') throw e;
@@ -286,6 +287,22 @@ const sources: Sources = {
   setPassword: async ([email, otp, password, old], _kept, storage) => {
     const reply = await authPost('/auth/email-otp/reset-password', { email, otp, password });
     return reply.ok ? session(storage, email, password, old) : { ...reply, token: '' };
+  },
+  startSignup: async ([email, business, invite]) => {
+    const { ok, error } = await authPost('/signup/code', { email, business, invite });
+    return { ok, error };
+  },
+  finishSignup: async ([email, otp, password, business, invite, old], _kept, storage) => {
+    const reply = await authPost('/signup', { email, otp, password, business, invite });
+    return reply.ok ? session(storage, email, password, old) : { ...reply, token: '' };
+  },
+  loadInvite: async ([invite]) => {
+    if (invite === '') return { business: '', error: '' };
+    const res = await request('', `/invites/${encodeURIComponent(invite)}`);
+    const body: unknown = await res.json().catch(() => ({}));
+    if (res.ok) return { business: String(field(body, 'business') ?? ''), error: '' };
+    if (res.status === 404) return { business: '', error: String(field(body, 'error') ?? '') };
+    throw new Error(`The server answered ${res.status}.`);
   },
   loadRole: async ([code]) => {
     if (code === '') return { admin: false };
@@ -366,6 +383,19 @@ const sources: Sources = {
     }
   },
   createOrg: ([code, name]) => post(code, '/orgs', { name }),
+  makeInvite: async ([code, org]) => {
+    try {
+      const res = await request(code, `/orgs/${encodeURIComponent(org)}/invite`, { method: 'POST', body: '{}' });
+      const body: unknown = await res.json().catch(() => ({}));
+      const id = field(body, 'id');
+      if (res.ok && typeof id === 'string') return { org, link: `${SITE}/join/${id}`, error: '' };
+      const error = field(body, 'error');
+      return { org, link: '', error: typeof error === 'string' ? error : 'The server had a problem. Try again.' };
+    } catch (e) {
+      if (errCode(e) === 'bake') throw e;
+      return { org, link: '', error: 'Can’t reach the server. Check your connection and try again.' };
+    }
+  },
   addMember: ([code, org, email, role]) => post(code, `/orgs/${encodeURIComponent(org)}/people`, { email, role }),
   removeMember: ([code, org, id]) => write(code, `/orgs/${encodeURIComponent(org)}/people/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   linkStore: ([code, org, store, on]) =>

@@ -804,3 +804,90 @@ test "the admin declines with a reason, and the business fixes the request and a
   clock settle
   expect state nav.tabs.2.stack.length == 1
   expect state stores.items.length == 0
+
+test "a business signs up and syncs a store straight away"
+  tap "start-signup"
+  type "business" "Sheets Farm"
+  type "email" "jo@farm.example"
+  tap "send-code"
+  clock data
+  expect text "sign-in-prompt" == "Enter the code we sent to jo@farm.example and choose a password."
+  type "otp" "123456"
+  type "new-password" "a farm password"
+  tap "set-password"
+  clock data
+  clock settle
+  expect state email == "jo@farm.example"
+  tap "tab-stores"
+  clock data
+  tap "open-add"
+  clock settle
+  type "ask-store" "Green Co-op"
+  tap "choose-sync"
+  type "ask-owner" "Pat Owner"
+  type "ask-email" "pat@coop.example"
+  tap "send-request"
+  clock data
+  clock settle
+  expect state stores.items.length == 1
+  expect state stores.items.0.status == "pending"
+  tap "tab-account"
+  clock settle
+  tap "sign-out"
+  clock settle
+  tap "sign-out-confirm"
+  clock data
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-account"
+  clock settle
+  clock data
+  expect text "open-queue-count" == "1 waiting"
+  tap "open-businesses"
+  clock settle
+  clock data
+  expect state orgList.orgs.1.name == "Sheets Farm"
+  expect state orgList.orgs.1.people.0.email == "jo@farm.example"
+
+test "an invite link joins its business"
+  at "/join/test-invite"
+  clock data
+  expect text "sign-in-prompt" == "Join Off By One on Consign. We’ll email you a code to set your password."
+  expect tree missing "business"
+  type "email" "sam@offbyone.example"
+  tap "send-code"
+  clock data
+  type "otp" "123456"
+  type "new-password" "an invited password"
+  tap "set-password"
+  clock data
+  clock settle
+  expect state email == "sam@offbyone.example"
+  expect state nav.tab == "stock"
+  expect state nav.tabs.3.stack.length == 1
+
+test "the admin copies a business's invite link"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-account"
+  clock settle
+  tap "open-businesses"
+  clock settle
+  clock data
+  tap "invite-Off By One"
+  clock data
+  expect text "invite-Off By One" == "Copied Invite Link"
+  expect tree has "invite-link-Off By One"
+
+test "an invite link that can't load says so instead of a blank business"
+  at "/join/test-invite"
+  fail fetch "http://127.0.0.1:8787"
+  clock data
+  expect text "sign-in-prompt" == "Can’t reach the server. Check your connection and try again."
+  expect disabled "send-code"

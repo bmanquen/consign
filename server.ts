@@ -5,7 +5,7 @@
 import { createClient } from '@libsql/client';
 import { handle } from './src/server/api.ts';
 import { makeAuth, resend } from './src/server/auth.ts';
-import { migrate, migrateAccounts } from './src/server/db.ts';
+import { OFF_BY_ONE, migrate, migrateAccounts } from './src/server/db.ts';
 
 const test = !!process.env.DB;
 const db = test
@@ -35,6 +35,10 @@ if (test) {
   const ctx = await auth.$context;
   const admin = await ctx.internalAdapter.findUserByEmail('admin@example.com');
   if (admin) await ctx.internalAdapter.linkAccount({ userId: admin.user.id, providerId: 'credential', accountId: admin.user.id, password: await ctx.password.hash('test-password') });
+  await db.execute({
+    sql: "INSERT OR IGNORE INTO invitation (id, organizationId, email, role, status, expiresAt, createdAt, inviterId) SELECT 'test-invite', ?, '', 'member', 'pending', '2100-01-01T00:00:00.000Z', ?, id FROM user WHERE email = 'admin@example.com'",
+    args: [OFF_BY_ONE, new Date().toISOString()],
+  });
 }
 
 // app.ts's local API address (its default). Not imported: app.ts imports Exact's modules, which only Exact's build reads.

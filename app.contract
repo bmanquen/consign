@@ -16,6 +16,7 @@ routes nav
   tab account "/account"
     queue "/queue"
     businesses "/businesses"
+    join "/join/:id"
 
 // Every painted button: a slight press, so a tap feels heard (the hover wash is Exact's).
 style Press
@@ -74,6 +75,15 @@ shape Host
 
 shape Role
   admin: bool
+
+shape Invite
+  business: string
+  error: string
+
+shape InviteLink
+  org: string
+  link: string
+  error: string
 
 shape Person
   id: string
@@ -179,6 +189,8 @@ component App
   state quiet = true
   // Signing in with email over the old team code, from the bar that asks for it.
   state upgrading = false
+  state signingUp = false
+  state draftBusiness = ""
   state needsOnly = false
   state storeQuery = ""
   state newProduct = ""
@@ -224,6 +236,9 @@ component App
   resource role = loadRole(code) as shape Role else empty()
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
   mutation adminSaved as shape Reply refreshes orgList, stores then afterAdmin
+  mutation inviteMade as shape InviteLink then afterInvite
+  derive inviteId = top(nav).name == "join" ? top(nav).params.id : ""
+  resource invite = loadInvite(inviteId) when inviteId != "" as shape Invite else empty()
   resource myRequests = loadRequests(code) when nav.tab == "stores" as shape StoreRequest[] else empty()
   resource askSuggested = suggestRequestNames(code, askFor) when top(nav).name == "add" as shape RequestNames else empty()
   resource queue = loadQueue(code) when role.admin and nav.tab == "account" as shape QueueItem[] else empty()
@@ -260,12 +275,28 @@ component App
   derive signInError = (denied and quiet ? "You’ve been signed out. Sign in again to keep going."
     : quiet ? "" : verifyError != "" ? verifyError : replyError(asked))
   derive typedEmail = draftEmail.trim().toLowerCase()
+  derive joining = inviteId != ""
+  derive newAccount = signingUp or joining
+  derive codeFlow = resetting or joining
   // One string a line: a scanner reads `password." : …` on one line as a password being assigned.
-  derive signInPrompt = (not resetting
+  derive signInPrompt = (not codeFlow
     ? "Sign in with your email and password."
-    : codeSentTo == ""
-    ? "New here, or forgot your password? We’ll email you a code to set one."
-    : `Enter the code we sent to ${codeSentTo} and choose a password.`)
+    : codeSentTo != ""
+    ? `Enter the code we sent to ${codeSentTo} and choose a password.`
+    : joining and invite.error != ""
+    ? invite.error
+    : joining and invite.business == "" and failed(invite)
+    ? "Can’t reach the server. Check your connection and try again."
+    : joining and invite.business == ""
+    ? "Opening your invite…"
+    : joining
+    ? `Join ${invite.business} on Consign. We’ll email you a code to set your password.`
+    : signingUp
+    ? "Create an account for your business. We’ll email you a code to set your password."
+    : "Forgot your password, or did your business add you? We’ll email you a code to set one.")
+  derive inviteLink = match inviteMade { case some(x) => x.link, case none => "" }
+  derive inviteOrg = match inviteMade { case some(x) => x.org, case none => "" }
+  derive inviteError = match inviteMade { case some(x) => x.error, case none => "" }
   derive saving = pending(adjusted) or pending(counted) or pending(added) or pending(removed)
   // Why the latest save failed. An older failure of another kind (a delete) no longer shows once later saves work.
   derive saveError = (lastWrite == "adjusted" ? replyError(adjusted) : lastWrite == "counted" ? replyError(counted)
@@ -344,6 +375,12 @@ component App
     send adminSaved = removeMember(code, leavingOrg, leavingId)
   action toggleStore(org: string, store: string, on: bool)
     send adminSaved = linkStore(code, org, store, on)
+  action copyInvite(org: string)
+    if not pending(inviteMade)
+      send inviteMade = makeInvite(code, org)
+  action afterInvite
+    if inviteLink != ""
+      copyLink(inviteLink)
   action afterAdmin
     if replyError(adminSaved) == ""
       newOrg = ""
@@ -449,21 +486,37 @@ component App
       quiet = false
   // Return in the email field: sends the code while setting a password, else signs in.
   action submitEmail
-    if resetting
+    if codeFlow
       askCode()
     else
       signIn()
   action startReset
     resetting = true
+    signingUp = false
     codeSentTo = ""
     quiet = true
+  action openSignup
+    resetting = true
+    signingUp = true
+    codeSentTo = ""
+    quiet = true
+  action editBusiness(v: string)
+    draftBusiness = v
+  action leaveInvite
+    if joining
+      nav = open(open(nav, "/account"), "/")
   action endReset
     resetting = false
+    signingUp = false
     codeSentTo = ""
     quiet = true
+    leaveInvite()
   action askCode
     if typedEmail.includes("@") and not pending(asked)
-      send asked = sendCode(typedEmail)
+      if newAccount
+        send asked = startSignup(typedEmail, joining ? "" : draftBusiness.trim(), inviteId)
+      else
+        send asked = sendCode(typedEmail)
       quiet = false
   action afterAsk
     if replyError(asked) == ""
@@ -473,7 +526,10 @@ component App
       quiet = true
   action setPassword
     if draftOtp.length == 6 and draftPassword != "" and not pending(verified)
-      send verified = setPassword(codeSentTo, draftOtp, draftPassword, code)
+      if newAccount
+        send verified = finishSignup(codeSentTo, draftOtp, draftPassword, joining ? "" : draftBusiness.trim(), inviteId, code)
+      else
+        send verified = setPassword(codeSentTo, draftOtp, draftPassword, code)
       quiet = false
   action afterVerify
     if verifiedToken != ""
@@ -483,9 +539,12 @@ component App
       draftOtp = ""
       draftPassword = ""
       draftEmail = ""
+      draftBusiness = ""
       resetting = false
+      signingUp = false
       upgrading = false
       quiet = true
+      leaveInvite()
   action startUpgrade
     upgrading = true
   action cancelUpgrade
@@ -685,6 +744,11 @@ component App
                               Chip(label="Member", on=(personRole == "member"), press=setRole("member"), id=`member-${o.name}`)
                               Chip(label="Owner", on=(personRole == "owner"), press=setRole("owner"), id=`owner-${o.name}`)
                             BrandButton(label="Add Person", name=`Add a person to ${o.name}`, kind="primary", wide=false, disabled=(personOrg != o.id or personEmail.trim() == ""), press=addPerson(o.id), id=`add-person-${o.name}`)
+                          button press=copyInvite(o.id) aria-label=`Copy an invite link to ${o.name}` testId=`invite-${o.name}`
+                            image "symbol:copy" aria-hidden=true
+                            text (inviteOrg == o.id and inviteLink != "" and copiedLink == inviteLink and not pending(copied) and replyError(copied) == "" ? "Copied Invite Link" : "Copy Invite Link")
+                          if inviteOrg == o.id and (inviteLink != "" or inviteError != "")
+                            text (inviteError != "" ? inviteError : `This link lets one person join ${o.name} within 7 days: ${inviteLink}`) font="-exact-footnote" color=(inviteError != "" ? "-exact-system-red" : "-exact-secondary-label") overflow-wrap="break-word" user-select="text" testId=`invite-link-${o.name}`
                         section
                           header padding-top=20
                             text `${o.name} Sells At`
@@ -791,6 +855,15 @@ component App
                         column gap=4 align-items="stretch"
                           BrandButton(label=(pending(requested) ? "Sending…" : "Ask to Sync"), name="Ask to Sync", kind="primary", wide=true, disabled=(not askCanSend), press=sendRequest, id="send-request")
                           BrandButton(label="Keep It Unsynced Instead", name="Keep it unsynced instead", kind="quiet", wide=false, disabled=false, press=keepUnsynced, id="keep-unsynced-instead")
+              else if e.name == "join"
+                column navigationKey=`${e.id}` navigationScroll=`join-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap="4px" padding="8px 16px"
+                    button id="close" press=goBack aria-label="Back" testId="join-back"
+                      image "symbol:back"
+                    text "Invite" role="heading" aria-level=1 flex=1
+                  list id=`join-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box"
+                    section
+                      text (invite.error != "" ? invite.error : `You’re already signed in. To join ${invite.business} with another email, sign out, then open the invite link again.`) testId="join-signed-in"
               else if e.name == "store"
                 column navigationKey=`${e.id}` navigationScroll=`store-page-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap="4px" padding="8px 16px"
@@ -1001,29 +1074,34 @@ component App
             column gap=4
               text "Consign" role="heading" aria-level=1 font="-exact-large-title" font-weight=700 hyphens="auto"
               text signInPrompt font="-exact-subheadline" color="-exact-secondary-label" testId="sign-in-prompt"
-            if not resetting or codeSentTo == ""
+            if signingUp and not joining and codeSentTo == ""
+              input value=draftBusiness input=editBusiness submit=askCode maxlength=100 placeholder="Business name"
+                aria-label="Business name" autocomplete="organization" autocapitalize="words" enterkeyhint="next" testId="business"
+            if not codeFlow or codeSentTo == ""
               input type="email" value=draftEmail input=editEmail submit=submitEmail placeholder="you@business.com"
-                aria-label="Email" autocomplete="email" autocapitalize="none" autocorrect="off" enterkeyhint=(resetting ? "send" : "next") testId="email"
-            if not resetting
+                aria-label="Email" autocomplete="email" autocapitalize="none" autocorrect="off" enterkeyhint=(codeFlow ? "send" : "next") testId="email"
+            if not codeFlow
               input type="password" value=draftPassword input=editPassword submit=signIn placeholder="Password"
                 aria-label="Password" autocomplete="current-password" enterkeyhint="go" testId="password"
               BrandButton(label="Sign In", name="Sign In", kind="primary", wide=false, disabled=false, press=signIn, id="sign-in")
             else if codeSentTo == ""
-              BrandButton(label="Send Code", name="Send Code", kind="primary", wide=false, disabled=false, press=askCode, id="send-code")
+              BrandButton(label="Send Code", name="Send Code", kind="primary", wide=false, disabled=(joining and invite.business == ""), press=askCode, id="send-code")
             else
               // one-time-code: iOS offers the code from Mail above the keyboard, Android from its autofill.
               input value=draftOtp input=editOtp placeholder="123456" inputmode="numeric"
                 aria-label="Code from the email" autocomplete="one-time-code" enterkeyhint="next" testId="otp"
               input type="password" value=draftPassword input=editPassword submit=setPassword placeholder="New password, 10 or more characters"
                 aria-label="New password" autocomplete="new-password" enterkeyhint="go" testId="new-password"
-              BrandButton(label="Set Password and Sign In", name="Set Password and Sign In", kind="primary", wide=false, disabled=false, press=setPassword, id="set-password")
+              BrandButton(label=(joining ? "Join and Sign In" : signingUp ? "Create Account" : "Set Password and Sign In"), name=(joining ? "Join and sign in" : signingUp ? "Create account" : "Set password and sign in"), kind="primary", wide=false, disabled=false, press=setPassword, id="set-password")
             if signInError != ""
               text signInError font="-exact-footnote" color="-exact-system-red" role="alert" testId="sign-in-error"
             column align-items="flex-start"
-              if resetting
+              if codeFlow
                 BrandButton(label="Back to sign in", name="Back to sign in", kind="quiet", wide=false, disabled=false, press=endReset, id="back-to-sign-in")
               else
-                BrandButton(label="New here or forgot your password?", name="New here or forgot your password?", kind="quiet", wide=false, disabled=false, press=startReset, id="start-reset")
+                BrandButton(label="Forgot your password?", name="Forgot your password?", kind="quiet", wide=false, disabled=false, press=startReset, id="start-reset")
+                if not upgrading
+                  BrandButton(label="New business? Create an account", name="Create an account", kind="quiet", wide=false, disabled=false, press=openSignup, id="start-signup")
               if upgrading
                 BrandButton(label="Not now", name="Not now", kind="quiet", wide=false, disabled=false, press=cancelUpgrade, id="cancel-upgrade")
       // The web's store picker: a dropdown as wide as the store button (the content column's 43rem less
