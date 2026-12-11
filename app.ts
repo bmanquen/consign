@@ -305,12 +305,12 @@ const sources: Sources = {
     throw new Error(`The server answered ${res.status}.`);
   },
   loadRole: async ([code]) => {
-    if (code === '') return { admin: false, approval: '' };
+    if (code === '') return { admin: false };
     const res = await request(code, '/me');
-    if (res.status === 401) return { admin: false, approval: '' };
+    if (res.status === 401) return { admin: false };
     if (!res.ok) throw new Error(`The server answered ${res.status}.`);
     const body: unknown = await res.json();
-    return { admin: field(body, 'admin') === true, approval: String(field(body, 'approval') ?? '') };
+    return { admin: field(body, 'admin') === true };
   },
   loadOrgs: async ([code, admin]) => {
     if (code === '' || !admin) return { orgs: [] };
@@ -326,7 +326,6 @@ const sources: Sources = {
         return {
           id: text(o, 'id'),
           name: text(o, 'name'),
-          approved: field(o, 'approved') === true,
           people: list(field(o, 'people')).map((p) => ({ id: text(p, 'id'), email: text(p, 'email'), role: text(p, 'role') })),
           stores: stores.map((st) => ({ ...st, linked: linked.has(st.id) })),
         };
@@ -384,7 +383,6 @@ const sources: Sources = {
     }
   },
   createOrg: ([code, name]) => post(code, '/orgs', { name }),
-  approveOrg: ([code, org]) => post(code, `/orgs/${encodeURIComponent(org)}/approve`, {}),
   makeInvite: async ([code, org]) => {
     try {
       const res = await request(code, `/orgs/${encodeURIComponent(org)}/invite`, { method: 'POST', body: '{}' });

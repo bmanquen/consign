@@ -69,7 +69,6 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
   for (const t of ['square_connections', 'clover_connections']) {
     if (!(await db.execute(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'store_id'`)).rows.length) unplaced.push(`ALTER TABLE ${t} ADD COLUMN store_id TEXT`);
   }
-  const approvable = await db.execute("SELECT 1 FROM pragma_table_info('organization') WHERE name = 'approved_at'");
   // The admin is added once, with Off By One, so an admin who deletes their account stays deleted.
   if ((await db.execute({ sql: 'SELECT 1 FROM organization WHERE id = ?', args: [OFF_BY_ONE] })).rows.length) adminEmail = undefined;
   const now = new Date().toISOString();
@@ -77,7 +76,6 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
     [
       ...(has.rows.length ? [] : ['ALTER TABLE products ADD COLUMN org_id TEXT']),
       ...unplaced,
-      ...(approvable.rows.length ? [] : ['ALTER TABLE organization ADD COLUMN approved_at INTEGER', { sql: 'UPDATE organization SET approved_at = ?', args: [Date.now()] }]),
       'CREATE TABLE IF NOT EXISTS org_stores (org_id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, store_id))',
       'CREATE TABLE IF NOT EXISTS store_aliases (org_id TEXT NOT NULL, id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, id))',
       `CREATE TABLE IF NOT EXISTS store_requests (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, store TEXT NOT NULL, owner_name TEXT NOT NULL, owner_email TEXT NOT NULL, owner_phone TEXT NOT NULL DEFAULT '', register TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', store_id TEXT, at INTEGER NOT NULL)`,
@@ -88,7 +86,7 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
       `UPDATE store_requests SET store_id = (SELECT id FROM stores s WHERE lower(s.name) = lower(store_requests.store) ORDER BY id LIMIT 1)
          WHERE store_id IS NULL AND status IN ('requested', 'link_sent')`,
       "INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE store_id IS NOT NULL AND status IN ('requested', 'link_sent')",
-      { sql: "INSERT INTO organization (id, name, slug, createdAt, approved_at) VALUES (?1, 'Off By One', 'off-by-one', ?2, ?3) ON CONFLICT DO NOTHING", args: [OFF_BY_ONE, now, Date.now()] },
+      { sql: "INSERT INTO organization (id, name, slug, createdAt) VALUES (?1, 'Off By One', 'off-by-one', ?2) ON CONFLICT DO NOTHING", args: [OFF_BY_ONE, now] },
       { sql: 'UPDATE products SET org_id = ? WHERE org_id IS NULL', args: [OFF_BY_ONE] },
       ...(adminEmail
         ? [

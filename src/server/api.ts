@@ -38,7 +38,7 @@ const names = async (db: Client, list: List, old: boolean, org: string) =>
           ? `SELECT s.id, s.name,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) = 0), 0) AS out,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) BETWEEN 1 AND ${LOW}), 0) AS low,
-               CASE WHEN (SELECT approved_at FROM organization WHERE id = ?1) IS NOT NULL AND (${CONNECTED_REGISTER} IS NOT NULL OR EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.status = 'connected')) THEN 'synced'
+               CASE WHEN ${CONNECTED_REGISTER} IS NOT NULL OR EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.status = 'connected') THEN 'synced'
                  WHEN EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.${OPEN}) THEN 'pending'
                  ELSE 'unsynced' END AS status
              FROM stores s JOIN org_stores l ON l.store_id = s.id AND l.org_id = ?1 LEFT JOIN products p ON p.org_id = ?1 AND ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
@@ -353,10 +353,6 @@ const CONNECTED_REGISTER = `CASE WHEN EXISTS (SELECT 1 FROM square_connections c
   WHEN EXISTS (SELECT 1 FROM clover_connections c WHERE c.store_id = s.id) THEN 'clover' END`;
 const INVITE_DAYS = 7;
 const NO_INVITE = 'This invite link has expired. Ask for a new one.';
-const approval = async (db: Client, org: string) => {
-  const row = (await db.execute({ sql: 'SELECT name, approved_at FROM organization WHERE id = ?', args: [org] })).rows[0];
-  return row && row.approved_at === null ? `Syncing opens once Brenden approves ${String(row.name)}.` : '';
-};
 const invited = async (db: Client, id: unknown) => {
   if (!isKey(id)) return undefined;
   const row = (
@@ -377,7 +373,7 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
     case 'GET': {
       const [os, people, links, stores] = await db.batch(
         [
-          'SELECT id, name, approved_at FROM organization ORDER BY lower(name)',
+          'SELECT id, name FROM organization ORDER BY lower(name)',
           'SELECT m.id, m.organizationId, u.email, m.role FROM member m JOIN user u ON u.id = m.userId ORDER BY u.email',
           'SELECT org_id, store_id FROM org_stores ORDER BY store_id',
           'SELECT id, name FROM stores ORDER BY lower(name)',
@@ -388,7 +384,6 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
         orgs: os.rows.map((o) => ({
           id: String(o.id),
           name: String(o.name),
-          approved: o.approved_at !== null,
           people: people.rows.filter((m) => m.organizationId === o.id).map((m) => ({ id: String(m.id), email: String(m.email), role: String(m.role) })),
           stores: links.rows.filter((l) => l.org_id === o.id).map((l) => String(l.store_id)),
         })),
@@ -400,8 +395,8 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
       if (!name || name.length > 100) return send({ error: 'Enter a name of up to 100 characters.' }, 400);
       const orgId = crypto.randomUUID();
       const res = await db.execute({
-        sql: 'INSERT INTO organization (id, name, slug, createdAt, approved_at) SELECT ?1, ?2, ?1, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2))',
-        args: [orgId, name, new Date().toISOString(), Date.now()],
+        sql: 'INSERT INTO organization (id, name, slug, createdAt) SELECT ?1, ?2, ?1, ?3 WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2))',
+        args: [orgId, name, new Date().toISOString()],
       });
       return res.rowsAffected ? send({ ok: true, id: orgId }, 201) : send({ error: taken(name) }, 409);
     }
@@ -441,11 +436,6 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
       if (!storeId) return send({ error: INVALID }, 400);
       if (!id || !(await exists(db, 'organization', id)) || !(await exists(db, 'stores', storeId))) return removed();
       await db.execute({ sql: 'INSERT OR IGNORE INTO org_stores VALUES (?, ?)', args: [id, storeId] });
-      return send({ ok: true });
-    }
-    case 'POST :id approve': {
-      if (!id || !(await exists(db, 'organization', id))) return removed();
-      await db.execute({ sql: 'UPDATE organization SET approved_at = ? WHERE id = ? AND approved_at IS NULL', args: [Date.now(), id] });
       return send({ ok: true });
     }
     case 'POST :id invite': {
@@ -629,7 +619,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       }
     }
     case 'GET me':
-      return send({ admin: who.admin, approval: await approval(db, org) });
+      return send({ admin: who.admin });
     case 'GET requests': {
       const rs = await db.execute({
         sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, reason, store_id, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
@@ -657,8 +647,6 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send(rs.rows.map((r) => ({ name: String(r.name), connected: r.register !== null })));
     }
     case 'POST requests': {
-      const waiting = await approval(db, org);
-      if (waiting) return send({ error: waiting }, 403);
       const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
       const [named, ownerName, ownerEmail, ownerPhone, { register }] = [text(body.store), text(body.ownerName), text(body.ownerEmail).toLowerCase(), text(body.ownerPhone), body];
       if (!named || named.length > 100) return send({ error: 'Enter the store’s name.' }, 400);

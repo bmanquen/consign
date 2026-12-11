@@ -75,7 +75,6 @@ shape Host
 
 shape Role
   admin: bool
-  approval: string
 
 shape Invite
   business: string
@@ -94,7 +93,6 @@ shape Person
 shape Org
   id: string
   name: string
-  approved: bool
   people: Person[]
   stores: StoreLink[]
 
@@ -238,7 +236,6 @@ component App
   resource role = loadRole(code) as shape Role else empty()
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
   mutation adminSaved as shape Reply refreshes orgList, stores then afterAdmin
-  mutation approvedOrg as shape Reply refreshes orgList
   mutation inviteMade as shape InviteLink then afterInvite
   derive inviteId = top(nav).name == "join" ? top(nav).params.id : ""
   resource invite = loadInvite(inviteId) when inviteId != "" as shape Invite else empty()
@@ -296,7 +293,6 @@ component App
   derive inviteLink = match inviteMade { case some(x) => x.link, case none => "" }
   derive inviteOrg = match inviteMade { case some(x) => x.org, case none => "" }
   derive inviteError = match inviteMade { case some(x) => x.error, case none => "" }
-  derive waitingOrgs = orgList.orgs.filter(o => not o.approved)
   derive saving = pending(adjusted) or pending(counted) or pending(added) or pending(removed)
   // Why the latest save failed. An older failure of another kind (a delete) no longer shows once later saves work.
   derive saveError = (lastWrite == "adjusted" ? replyError(adjusted) : lastWrite == "counted" ? replyError(counted)
@@ -375,8 +371,6 @@ component App
     send adminSaved = removeMember(code, leavingOrg, leavingId)
   action toggleStore(org: string, store: string, on: bool)
     send adminSaved = linkStore(code, org, store, on)
-  action approve(org: string)
-    send approvedOrg = approveOrg(code, org)
   action copyInvite(org: string)
     if not pending(inviteMade)
       send inviteMade = makeInvite(code, org)
@@ -721,18 +715,6 @@ component App
                           BrandButton(label="Add", name="Add business", kind="primary", wide=false, disabled=(newOrg.trim() == ""), press=addOrg, id="add-org")
                         footer
                           text (pending(adminSaved) ? "" : replyError(adminSaved)) role="alert" testId="admin-error"
-                      if waitingOrgs.length > 0
-                        section testId="waiting-orgs"
-                          header padding-top=20
-                            text "Waiting for Approval"
-                          for o in waitingOrgs key=o.id
-                            row gap=12 testId=`waiting-${o.name}`
-                              column flex=1 min-width=0 gap=2
-                                text o.name overflow-wrap="break-word"
-                                text (match first(o.people) { case some(p) => p.email, case none => "" }) font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word"
-                              BrandButton(label="Approve", name=`Approve ${o.name}`, kind="primary", wide=false, disabled=pending(approvedOrg), press=approve(o.id), id=`approve-${o.name}`)
-                          footer
-                            text (pending(approvedOrg) ? "Only approved businesses can sync stores." : replyError(approvedOrg) != "" ? replyError(approvedOrg) : "Only approved businesses can sync stores.") role=(replyError(approvedOrg) != "" and not pending(approvedOrg) ? "alert" : "status") testId="approve-note"
                       for o in orgList.orgs key=o.id
                         section testId=`org-${o.name}`
                           header padding-top=20
@@ -831,20 +813,17 @@ component App
                           image "symbol:checkmark" aria-hidden=true color="-exact-system-green"
                           text `${askStore.trim()} is synced. Add it and its sales lower your counts on their own.` flex=1 min-width=0
                         row
-                          BrandButton(label=(pending(requested) ? "Adding…" : "Add Store"), name="Add Store", kind="primary", wide=true, disabled=(not askCanSend or role.approval != ""), press=sendRequest, id="send-request")
-                        if role.approval != ""
-                          row
-                            BrandButton(label="Keep It Unsynced for Now", name="Keep it unsynced for now", kind="quiet", wide=false, disabled=false, press=keepUnsynced, id="keep-unsynced-instead")
+                          BrandButton(label=(pending(requested) ? "Adding…" : "Add Store"), name="Add Store", kind="primary", wide=true, disabled=(not askCanSend), press=sendRequest, id="send-request")
                         footer
-                          text (role.approval != "" ? role.approval : requestFailed ? replyError(requested) : "") role=(requestFailed ? "alert" : "status") testId="request-note"
+                          text (requestFailed ? replyError(requested) : "") role="alert" testId="request-note"
                     else if askReady and not askSync
                       section
                         header padding-top=20
                           text "How to Track It"
-                        button press=chooseSync disabled=(role.approval != "") testId="choose-sync"
+                        button press=chooseSync testId="choose-sync"
                           column flex=1 min-width=0 gap=2
                             text "Sync with the Store"
-                            text (role.approval != "" ? role.approval : "Sales lower your counts on their own. We ask the owner to approve, once.") font="-exact-footnote" color="-exact-secondary-label" testId="sync-note"
+                            text "Sales lower your counts on their own. We ask the owner to approve, once." font="-exact-footnote" color="-exact-secondary-label"
                           image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
                         button press=keepUnsynced testId="keep-unsynced"
                           column flex=1 min-width=0 gap=2
@@ -905,13 +884,13 @@ component App
                         else if lastStatus(myRequests, st.id) == "declined"
                           text `Your request was declined: ${lastReason(myRequests, st.id)}` testId="store-reason"
                         else
-                          text (role.approval != "" ? `You count stock here by hand. ${role.approval}` : "You count stock here by hand. Sync it and sales lower your counts on their own.") testId="store-explain"
+                          text "You count stock here by hand. Sync it and sales lower your counts on their own."
                       section
                         column gap=4 align-items="stretch"
                           if st.status == "unsynced" and lastStatus(myRequests, st.id) == "declined"
                             BrandButton(label="Fix and Ask Again", name=`Fix and ask again for ${st.name}`, kind="primary", wide=true, disabled=false, press=askAgain(st.id), id="ask-again")
                           else if st.status == "unsynced"
-                            BrandButton(label="Sync This Store", name=`Sync ${st.name}`, kind="primary", wide=true, disabled=(role.approval != ""), press=syncStore(st.name), id="sync-store")
+                            BrandButton(label="Sync This Store", name=`Sync ${st.name}`, kind="primary", wide=true, disabled=false, press=syncStore(st.name), id="sync-store")
                           BrandButton(label="Count Stock Here", name=`Count stock at ${st.name}`, kind=(st.status == "unsynced" ? "quiet" : "primary"), wide=(st.status != "unsynced"), disabled=false, press=countAt(st.id), id="count-here")
                         footer
                           text (st.out + st.low == 0 ? "" : `${st.out} out, ${st.low} low`) testId="store-totals"
@@ -1011,9 +990,6 @@ component App
                               column flex=1 min-width=0 gap=2
                                 text "Businesses"
                                 text "Add people and choose their stores" font="-exact-footnote" color="-exact-secondary-label"
-                              if waitingOrgs.length > 0
-                                column testId="open-businesses-count" flex-shrink=0 align-self="center"
-                                  Level(label=`${waitingOrgs.length} waiting`, tone="low")
                               image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
                         section
                           header padding-top=(role.admin ? 20 : 0)

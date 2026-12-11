@@ -805,7 +805,7 @@ test "the admin declines with a reason, and the business fixes the request and a
   expect state nav.tabs.2.stack.length == 1
   expect state stores.items.length == 0
 
-test "a business signs up, counts a store by hand, and syncs once the admin approves it"
+test "a business signs up and syncs a store straight away"
   tap "start-signup"
   type "business" "Sheets Farm"
   type "email" "jo@farm.example"
@@ -818,25 +818,19 @@ test "a business signs up, counts a store by hand, and syncs once the admin appr
   clock data
   clock settle
   expect state email == "jo@farm.example"
-  expect state role.approval == "Syncing opens once Brenden approves Sheets Farm."
   tap "tab-stores"
   clock data
   tap "open-add"
   clock settle
   type "ask-store" "Green Co-op"
-  expect disabled "choose-sync"
-  expect text "sync-note" == "Syncing opens once Brenden approves Sheets Farm."
-  tap "keep-unsynced"
+  tap "choose-sync"
+  type "ask-owner" "Pat Owner"
+  type "ask-email" "pat@coop.example"
+  tap "send-request"
   clock data
   clock settle
   expect state stores.items.length == 1
-  expect state stores.items.0.status == "unsynced"
-  tap "open-store-Green Co-op"
-  clock settle
-  expect disabled "sync-store"
-  expect text "store-explain" == "You count stock here by hand. Syncing opens once Brenden approves Sheets Farm."
-  back
-  clock settle
+  expect state stores.items.0.status == "pending"
   tap "tab-account"
   clock settle
   tap "sign-out"
@@ -851,33 +845,14 @@ test "a business signs up, counts a store by hand, and syncs once the admin appr
   tap "tab-account"
   clock settle
   clock data
-  expect text "open-businesses-count" == "1 waiting"
+  expect text "open-queue-count" == "1 waiting"
   tap "open-businesses"
   clock settle
   clock data
-  tap "approve-Sheets Farm"
-  clock data
-  expect tree missing "waiting-orgs"
-  expect state orgList.orgs.1.approved == true
-  back
-  clock settle
-  tap "sign-out"
-  clock settle
-  tap "sign-out-confirm"
-  clock data
-  type "email" "jo@farm.example"
-  type "password" "a farm password"
-  tap "sign-in"
-  clock data
-  clock settle
-  expect state role.approval == ""
-  tap "tab-stores"
-  clock data
-  tap "open-store-Green Co-op"
-  clock settle
-  expect enabled "sync-store"
+  expect state orgList.orgs.1.name == "Sheets Farm"
+  expect state orgList.orgs.1.people.0.email == "jo@farm.example"
 
-test "an invite link joins its business with no approval"
+test "an invite link joins its business"
   at "/join/test-invite"
   clock data
   expect text "sign-in-prompt" == "Join Off By One on Consign. We’ll email you a code to set your password."
@@ -891,7 +866,6 @@ test "an invite link joins its business with no approval"
   clock data
   clock settle
   expect state email == "sam@offbyone.example"
-  expect state role.approval == ""
   expect state nav.tab == "stock"
   expect state nav.tabs.3.stack.length == 1
 
