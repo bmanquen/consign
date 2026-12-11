@@ -191,10 +191,24 @@ async function square(req: Request, path: string, db: Client, signing: string): 
     const placed = new Map(
       (await db.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ?", args: [merchant] })).rows.map((r) => [String(r.location), String(r.id)]),
     );
-    const named = String((await db.execute({ sql: 'SELECT name FROM stores WHERE id = ?', args: [store] })).rows[0]?.name ?? '');
+    const stores = (await db.execute('SELECT id, name, register FROM stores')).rows.map((r) => ({ id: String(r.id), name: String(r.name), register: r.register }));
+    const named = stores.find((s) => s.id === store)?.name ?? '';
     const free = open.filter((l) => (placed.get(l.id) ?? store) === store);
-    const own = free.find((l) => placed.get(l.id) === store) ?? free.find((l) => sameName(l.name, named)) ?? free[0];
+    const own = free.find((l) => placed.get(l.id) === store) ?? free.find((l) => l.name === named) ?? free.find((l) => sameName(l.name, named)) ?? free[0];
     const elsewhere = "EXISTS (SELECT 1 FROM stores WHERE register = 'square' AND register_location_id = ?1)";
+    const taken = new Set(stores.map((s) => s.name.trim().toLowerCase()));
+    const unsynced = stores.filter((s) => s.register === null && s.id !== store);
+    const added = open
+      .filter((l) => l !== own && !placed.has(l.id))
+      .map((l) => {
+        const match = unsynced.findIndex((s) => sameName(s.name, l.name));
+        if (match >= 0) return { location: l.id, store: unsynced.splice(match, 1)[0].id, name: '' };
+        const base = l.name.trim().slice(0, 100);
+        let name = base;
+        for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+        taken.add(name.toLowerCase());
+        return { location: l.id, store: crypto.randomUUID(), name };
+      });
     // Approving again replaces the tokens.
     await db.batch(
       [
@@ -209,19 +223,22 @@ async function square(req: Request, path: string, db: Client, signing: string): 
                 WHERE id = ?3`,
           args: [own?.id ?? null, merchant, store],
         },
-        ...open
-          .filter((l) => l !== own && !placed.has(l.id))
-          .flatMap((l) => [
-            {
-              sql: `UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1
-                    WHERE id = (SELECT id FROM stores WHERE register IS NULL AND lower(trim(name)) = lower(trim(?3)) ORDER BY id LIMIT 1) AND NOT ${elsewhere}`,
-              args: [l.id, merchant, l.name],
-            },
-            {
-              sql: `INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) SELECT ?4, ?3, 'square', ?2, ?1 WHERE NOT ${elsewhere}`,
-              args: [l.id, merchant, l.name.trim(), crypto.randomUUID()],
-            },
-          ]),
+        ...added.flatMap((a) =>
+          a.name
+            ? [
+                {
+                  sql: `INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) SELECT ?3, ?4, 'square', ?2, ?1 WHERE NOT ${elsewhere}`,
+                  args: [a.location, merchant, a.store, a.name],
+                },
+              ]
+            : [
+                {
+                  sql: `UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3 AND register IS NULL AND NOT ${elsewhere}`,
+                  args: [a.location, merchant, a.store],
+                },
+                ...answerRequests(a.store),
+              ],
+        ),
         ...answerRequests(store),
       ],
       'write',

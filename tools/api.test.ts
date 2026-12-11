@@ -329,6 +329,7 @@ test('a Square account with several locations sets the linked store’s and adds
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
   const links = await connectLinks();
   await addStore('Airport');
+  await db.execute("INSERT INTO store_requests VALUES ('q1', 'offbyone', 'Airport', 'Ann', 'ann@example.com', '', 'square', 'link_sent', '', '2', 0)");
   const approve = async (locations: Location[]) => {
     const start = await get(links.square);
     const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
@@ -343,20 +344,23 @@ test('a Square account with several locations sets the linked store’s and adds
   const downtown = { id: 'L0', name: 'Downtown', status: 'ACTIVE' };
   const airport = { id: 'L2', name: 'airport', status: 'ACTIVE' };
   const closed = { id: 'L3', name: 'Closed', status: 'INACTIVE' };
-  expect(await approve([downtown, CO_OP, airport, closed])).toBe(200);
+  const otherCoOp = { id: 'L4', name: 'co-op ', status: 'ACTIVE' };
+  expect(await approve([downtown, otherCoOp, CO_OP, airport, closed])).toBe(200);
   const expected = [
     ['Airport', 'square', 'M1', 'L2'],
     ['Co-op', 'square', 'M1', 'L1'],
     ['Downtown', 'square', 'M1', 'L0'],
+    ['co-op 2', 'square', 'M1', 'L4'],
   ];
   expect(await registers()).toEqual(expected);
-  expect(await approve([downtown, CO_OP, airport, closed])).toBe(200);
-  expect(await approve([airport, downtown, CO_OP])).toBe(200);
+  expect((await db.execute("SELECT status FROM store_requests WHERE id = 'q1'")).rows[0].status).toBe('connected');
+  expect(await approve([downtown, otherCoOp, CO_OP, airport, closed])).toBe(200);
+  expect(await approve([airport, downtown, CO_OP, otherCoOp])).toBe(200);
   expect(await registers()).toEqual(expected);
-  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(3);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(4);
   expect((await db.execute("SELECT count(*) AS n FROM org_stores WHERE store_id IN (SELECT id FROM stores WHERE name = 'Downtown')")).rows[0].n).toBe(0);
   expect(await approve([])).toBe(200);
-  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(3);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(4);
 });
 
 test('tokens saved before encryption are sealed once, and their stores learn their register', async () => {
