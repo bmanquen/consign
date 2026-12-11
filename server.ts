@@ -17,7 +17,7 @@ const db = test
     });
 
 // Tests: the old team code is `test-code`, admin@example.com is Off By One's owner with the password
-// `test-password`, every emailed code is 123456, and /join/test-invite joins Off By One. Local dev: codes go by email with RESEND_API_KEY,
+// `test-password`, and every emailed code is 123456. Local dev: codes go by email with RESEND_API_KEY,
 // else to this console.
 const auth = makeAuth(db, {
   secret: test ? 'test-secret-test-secret-test-secret' : (process.env.BETTER_AUTH_SECRET ?? ''),

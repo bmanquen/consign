@@ -465,9 +465,23 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
   return send({ error: 'Not found.' }, 404);
 }
 
+const SIGNUPS_PER_MINUTE = 3;
+const signupAllowed = async (db: Client, req: Request) => {
+  const ip = req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? '';
+  const now = Date.now();
+  const rs = await db.execute({
+    sql: `INSERT INTO rate_limit (id, key, count, lastRequest) VALUES (?1, ?2, 1, ?3)
+          ON CONFLICT (key) DO UPDATE SET count = CASE WHEN lastRequest <= ?3 - 60000 THEN 1 ELSE count + 1 END,
+            lastRequest = CASE WHEN lastRequest <= ?3 - 60000 THEN ?3 ELSE lastRequest END
+          RETURNING count`,
+    args: [crypto.randomUUID(), `signup:${ip}`, now],
+  });
+  return Number(rs.rows[0]?.count) <= SIGNUPS_PER_MINUTE;
+};
+
 async function signUp(req: Request, path: string, db: Client, server: Server): Promise<Response> {
-  const json = await req.json().catch(() => null);
-  const body = json !== null && typeof json === 'object' ? json : {};
+  const json: unknown = await req.json().catch(() => null);
+  const body: Record<string, unknown> = json !== null && typeof json === 'object' ? { ...json } : {};
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   if (!isEmail(email)) return send({ error: 'Enter your email address.' }, 400);
   const joining = body.invite !== undefined && body.invite !== '';
@@ -486,14 +500,22 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
   };
   const now = new Date().toISOString();
   if (path === '/signup/code') {
+    if (!(await signupAllowed(db, req))) return send({ error: 'Too many tries. Wait a minute and try again.' }, 429);
     await db.execute({ sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?2, ?2, 0, ?3, ?3) ON CONFLICT (email) DO NOTHING', args: [crypto.randomUUID(), email, now] });
     return auth('send-verification-otp', { email, type: 'forget-password' });
   }
   const { otp, password } = body;
   if (typeof otp !== 'string' || typeof password !== 'string') return send({ error: INVALID }, 400);
+  const checked = await auth('check-verification-otp', { email, type: 'forget-password', otp });
+  if (!checked.ok) return checked;
+  const org = invite?.org ?? crypto.randomUUID();
+  const elsewhere = await db.execute({
+    sql: 'SELECT o.name FROM member m JOIN user u ON u.id = m.userId JOIN organization o ON o.id = m.organizationId WHERE u.email = ? AND m.organizationId != ? LIMIT 1',
+    args: [email, org],
+  });
+  if (elsewhere.rows.length) return send({ error: `${email} already has an account with ${String(elsewhere.rows[0].name)}. Sign in instead.` }, 409);
   const reset = await auth('reset-password', { email, otp, password });
   if (!reset.ok) return reset;
-  const org = invite?.org ?? crypto.randomUUID();
   await db.batch(
     [
       ...(invite
@@ -501,8 +523,8 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
         : [
             {
               sql: `INSERT INTO organization (id, name, slug, createdAt) SELECT ?1, ?2, ?1, ?3
-                    WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2)) AND NOT EXISTS (SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?4)`,
-              args: [org, business, now, email],
+                    WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2))`,
+              args: [org, business, now],
             },
           ]),
       {
@@ -514,7 +536,7 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
     ],
     'write',
   );
-  const member = await db.execute({ sql: 'SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?', args: [email] });
+  const member = await db.execute({ sql: 'SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ? AND m.organizationId = ?', args: [email, org] });
   return member.rows.length ? send({ ok: true }) : send({ error: `${business} is already in Consign. Ask its owner for an invite link.` }, 409);
 }
 

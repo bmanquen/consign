@@ -693,7 +693,8 @@ test('nobody but the admin reaches the admin endpoints', async () => {
   const farm = await signIn('farm@example.com');
   for (const code of ['team', farm]) {
     expect(await json('GET', '/me', undefined, code)).toEqual({ admin: false, approval: '' });
-    for (const [method, path, body] of [['GET', '/orgs'], ['POST', '/orgs', { name: 'Mine' }], ['POST', '/orgs/farm/people', { email: 'x@y.example', role: 'owner' }], ['DELETE', '/orgs/farm/people/farm@example.com'], ['POST', '/orgs/farm/stores', { storeId: '1' }], ['DELETE', '/orgs/farm/stores/1'], ['POST', '/orgs/farm/invite'], ['POST', '/orgs/farm/approve']] as const) {
+    const cases: [string, string, unknown?][] = [['GET', '/orgs'], ['POST', '/orgs', { name: 'Mine' }], ['POST', '/orgs/farm/people', { email: 'x@y.example', role: 'owner' }], ['DELETE', '/orgs/farm/people/farm@example.com'], ['POST', '/orgs/farm/stores', { storeId: '1' }], ['DELETE', '/orgs/farm/stores/1'], ['POST', '/orgs/farm/invite'], ['POST', '/orgs/farm/approve']];
+    for (const [method, path, body] of cases) {
       expect([method, path, (await call(method, path, body, code)).status]).toEqual([method, path, 403]);
     }
   }
@@ -1026,13 +1027,38 @@ test('a business signs up with an emailed code, counts by hand at once, and sync
   expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, jo)).status).toBe(201);
 });
 
-test('signing up with an email that already belongs to a business makes no new business', async () => {
+test('an email that already belongs to a business makes no new business and joins no other, and keeps its password', async () => {
   await addVendor('farm', 'farm@example.com');
-  expect((await signUp('farm@example.com', { business: 'Second Farm' })).status).toBe(200);
+  expect(await setPassword('farm@example.com')).toBe(200);
+  const token = await admin();
+  await json('POST', '/orgs', { name: 'Sheets Farm' }, token);
+  const sheets = (await json('GET', '/orgs', undefined, token)).orgs.find((o: { name: string }) => o.name === 'Sheets Farm');
+  const invite = await json('POST', `/orgs/${sheets.id}/invite`, {}, token);
+  await db.execute('DELETE FROM rate_limit');
+  for (const details of [{ business: 'Second Farm' }, { invite: invite.id }]) {
+    const refused = await signUp('farm@example.com', details, 'a different password');
+    expect([refused.status, (await refused.json()).error]).toEqual([409, 'farm@example.com already has an account with farm. Sign in instead.']);
+  }
   expect((await db.execute("SELECT count(*) AS n FROM organization WHERE name = 'Second Farm'")).rows[0].n).toBe(0);
-  const farm = await signIn('farm@example.com');
-  expect(await json('GET', '/me', undefined, farm)).toEqual({ admin: false, approval: '' });
+  expect((await db.execute("SELECT organizationId FROM member WHERE userId = 'farm@example.com'")).rows.map((r) => r.organizationId)).toEqual(['farm']);
+  expect(await signIn('farm@example.com', 'a different password')).toBe('');
+  expect(await signIn('farm@example.com')).not.toBe('');
   expect((await call('POST', '/auth/sign-up/email', { email: 'x@example.com', password: PASSWORD, name: 'x' }, '')).status).not.toBe(200);
+});
+
+test('asking for sign-up codes is limited per address, and a refused ask creates no account', async () => {
+  const ask = (n: number, ip: string) => handle(new Request('http://x/api/signup/code', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip }, body: JSON.stringify({ email: `spam${n}@example.com`, business: `Spam ${n}` }) }), db, server);
+  const statuses = [];
+  for (const n of [1, 2, 3, 4, 5]) statuses.push((await ask(n, '203.0.113.7')).status);
+  expect(statuses).toEqual([200, 200, 200, 429, 429]);
+  expect((await ask(6, '198.51.100.2')).status).toBe(200);
+  expect((await db.execute("SELECT email FROM user WHERE email LIKE 'spam%' ORDER BY email")).rows.map((r) => r.email)).toEqual(['spam1@example.com', 'spam2@example.com', 'spam3@example.com', 'spam6@example.com']);
+  setSystemTime(new Date(Date.now() + 61_000));
+  try {
+    expect((await ask(7, '203.0.113.7')).status).toBe(200);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test('an invite link joins its business with no approval, until it expires', async () => {

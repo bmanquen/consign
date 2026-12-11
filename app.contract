@@ -762,7 +762,7 @@ component App
                             image "symbol:copy" aria-hidden=true
                             text (inviteOrg == o.id and inviteLink != "" and copiedLink == inviteLink and not pending(copied) and replyError(copied) == "" ? "Copied Invite Link" : "Copy Invite Link")
                           if inviteOrg == o.id and (inviteLink != "" or inviteError != "")
-                            text (inviteError != "" ? inviteError : `Anyone with this link can join ${o.name} for 7 days: ${inviteLink}`) font="-exact-footnote" color=(inviteError != "" ? "-exact-system-red" : "-exact-secondary-label") overflow-wrap="anywhere" user-select="text" testId=`invite-link-${o.name}`
+                            text (inviteError != "" ? inviteError : `Anyone with this link can join ${o.name} for 7 days: ${inviteLink}`) font="-exact-footnote" color=(inviteError != "" ? "-exact-system-red" : "-exact-secondary-label") overflow-wrap="break-word" user-select="text" testId=`invite-link-${o.name}`
                         section
                           header padding-top=20
                             text `${o.name} Sells At`
