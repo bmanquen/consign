@@ -11,7 +11,8 @@ routes nav
     pick "/pick"
   tab products "/products"
   tab stores "/stores"
-    requests "/requests"
+    add "/add"
+    store "/store/:id"
   tab account "/account"
     queue "/queue"
     businesses "/businesses"
@@ -42,6 +43,7 @@ shape Item
   // Products out (0) and low (1–3) at a store; 0 for products.
   out: number
   low: number
+  status: string
 
 shape Names
   // Which code read this list, and whether the server refused it.
@@ -73,10 +75,6 @@ shape Host
 shape Role
   admin: bool
 
-shape Suggested
-  query: string
-  names: string[]
-
 shape Person
   id: string
   email: string
@@ -105,6 +103,7 @@ shape StoreRequest
   register: string
   status: string
   reason: string
+  storeId: string
   at: number
 
 shape NameHit
@@ -151,6 +150,10 @@ fn requestHint(s: string): string = s == "link_sent" ? "Waiting for the owner to
 fn tabLabel(t: string): string = t == "stock" ? "Stock" : t == "products" ? "Products" : t == "account" ? "Account" : "Stores"
 fn tabSymbol(t: string): string = t == "stock" ? "symbol:package" : t == "products" ? "symbol:list" : t == "account" ? "symbol:person" : "symbol:icon.storefront"
 fn statusTone(s: string): string = s == "declined" ? "out" : s == "requested" or s == "link_sent" ? "low" : "ok"
+fn storeLabel(s: string): string = s == "synced" ? "Synced" : s == "pending" ? "Sync pending" : "Unsynced"
+fn storeTone(s: string): string = s == "synced" ? "ok" : s == "pending" ? "low" : "idle"
+fn lastStatus(qs: StoreRequest[], store: string): string = match first(qs.filter(q => q.storeId == store)) { case some(q) => q.status, case none => "" }
+fn lastReason(qs: StoreRequest[], store: string): string = match first(qs.filter(q => q.storeId == store)) { case some(q) => q.reason, case none => "" }
 fn isOpen(s: string): bool = s == "requested" or s == "link_sent"
 fn statusLabel(s: string): string = s == "link_sent" ? "Link sent" : s == "connected" ? "Synced" : s == "manual" ? "Counted by hand" : s == "declined" ? "Declined" : "Requested"
 // At or below this count a product needs restocking.
@@ -179,8 +182,6 @@ component App
   state needsOnly = false
   state storeQuery = ""
   state newProduct = ""
-  state newStore = ""
-  state suggestFor = ""
   state addingTo = ""
   state addedName = ""
   state newOrg = ""
@@ -193,6 +194,7 @@ component App
   state askPhone = ""
   state askFor = ""
   state askRegister = "unsure"
+  state askSync = false
   state copiedLink = ""
   state declineId = ""
   state declineStore = ""
@@ -220,13 +222,12 @@ component App
   resource media = exactViewport() as shape Media
   resource host = whichHost() as shape Host else empty()
   resource role = loadRole(code) as shape Role else empty()
-  resource suggested = suggestStores(code, suggestFor) as shape Suggested else empty()
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
   mutation adminSaved as shape Reply refreshes orgList, stores then afterAdmin
-  resource myRequests = loadRequests(code) when top(nav).name == "requests" as shape StoreRequest[] else empty()
-  resource askSuggested = suggestRequestNames(code, askFor) when top(nav).name == "requests" as shape RequestNames else empty()
+  resource myRequests = loadRequests(code) when nav.tab == "stores" as shape StoreRequest[] else empty()
+  resource askSuggested = suggestRequestNames(code, askFor) when top(nav).name == "add" as shape RequestNames else empty()
   resource queue = loadQueue(code) when role.admin and nav.tab == "account" as shape QueueItem[] else empty()
-  mutation requested as shape Reply refreshes myRequests, queue then afterRequest
+  mutation requested as shape Reply refreshes myRequests, queue, stores then afterRequest
   mutation answered as shape Reply refreshes queue, orgList, stores
   mutation copied as shape Reply
   resource page = exactPage() as shape Page
@@ -276,11 +277,11 @@ component App
   derive shown = needsOnly ? restock : stock.lines
   // An add field's name already in its list, as typed ("downtown" finds "Downtown"), checked before it's sent.
   derive dupProduct = match first(products.items.filter(p => p.name.toLowerCase() == newProduct.trim().toLowerCase())) { case some(p) => p.name, case none => "" }
-  derive dupStore = match first(stores.items.filter(s => s.name.toLowerCase() == newStore.trim().toLowerCase())) { case some(s) => s.name, case none => "" }
+  derive dupStore = match first(stores.items.filter(s => s.name.toLowerCase() == askStore.trim().toLowerCase())) { case some(s) => s.id, case none => "" }
   // What each add field says under it: the duplicate as you type, else why the last add of the name still there failed.
   derive addFailed = not pending(added) and replyError(added) != ""
   derive productNote = dupProduct != "" ? `“${dupProduct}” is already on the list.` : addFailed and addingTo == "products" and newProduct.trim() == addedName ? replyError(added) : ""
-  derive storeNote = dupStore != "" ? `“${dupStore}” is already on the list.` : addFailed and addingTo == "stores" and newStore.trim() == addedName ? replyError(added) : ""
+  derive storeNote = addFailed and addingTo == "stores" and askStore.trim() == addedName ? replyError(added) : ""
   derive storeMatches = stores.items.filter(s => s.name.toLowerCase().includes(storeQuery.trim().toLowerCase()))
 
   // Other people's changes arrive by polling, every 10 s as in the React Native app.
@@ -294,20 +295,17 @@ component App
   derive canUndo = undoShown and not pending(counted) and replyError(counted) == ""
   task hideUndo when undoShown
     after(4000, dismissUndo)
-  task suggestPaused key=newStore.trim()
-    after(300, suggestTyped)
   task askPaused key=askStore.trim()
     after(300, suggestAsked)
   derive askHits = askSuggested.query == askFor ? askSuggested.names : []
   derive askConnected = askHits.filter(h => h.connected and h.name.toLowerCase() == askStore.trim().toLowerCase()).length > 0
-  derive askChips = askHits.filter(h => h.name.toLowerCase() != askStore.trim().toLowerCase())
+  derive askChips = askHits.filter(h => h.name.toLowerCase() != askStore.trim().toLowerCase() and stores.items.filter(s => s.name.toLowerCase() == h.name.toLowerCase()).length == 0)
   derive waitingRequests = queue.filter(q => isOpen(q.status))
   derive doneRequests = queue.filter(q => not isOpen(q.status))
   derive stackedTabs = host.web and media.width < 560
-  derive shownRequests = myRequests.filter(q => q.status != "declined" or myRequests.filter(r => r.at > q.at and r.store.toLowerCase() == q.store.toLowerCase()).length == 0)
   derive askReady = askStore.trim().length >= 2
   derive requestFailed = not pending(requested) and replyError(requested) != ""
-  derive requestNote = requestFailed ? replyError(requested) : askCanSend ? "" : "Add the owner’s name and an email or phone number."
+  derive requestNote = requestFailed ? replyError(requested) : askCanSend ? "The store shows up now, so you can count it by hand while you wait." : "Add the owner’s name and an email or phone number."
   derive askCanSend = askStore.trim() != "" and (askConnected or (askOwner.trim() != "" and (askEmail.trim() != "" or askPhone.trim() != "")))
 
   action pull
@@ -323,15 +321,6 @@ component App
   // A background sync wake (app.ts registers one while changes wait): send them, even with no window.
   action outboxDue(tag: string, e: SyncEvent)
     send synced = sendWaiting(code)
-  action suggestTyped
-    suggestFor = newStore.trim()
-  action addSuggested(name: string)
-    if not pending(added)
-      send added = addName(code, "stores", name)
-      lastWrite = "added"
-      addingTo = "stores"
-      addedName = name
-      newStore = name
   action editNewOrg(v: string)
     newOrg = v
   action addOrg
@@ -379,12 +368,37 @@ component App
       send requested = sendRequest(code, askStore.trim(), askOwner.trim(), askEmail.trim(), askPhone.trim(), askRegister)
   action afterRequest
     if replyError(requested) == ""
-      askStore = ""
-      askOwner = ""
-      askEmail = ""
-      askPhone = ""
-      askFor = ""
-      askRegister = "unsure"
+      clearAsk()
+      closeAdd()
+  action clearAsk
+    askStore = ""
+    askOwner = ""
+    askEmail = ""
+    askPhone = ""
+    askFor = ""
+    askRegister = "unsure"
+    askSync = false
+  action openAdd
+    clearAsk()
+    nav = go(nav, "/add")
+  action closeAdd
+    if top(nav).name == "add"
+      nav = back(nav)
+  action chooseSync
+    askSync = true
+  action syncStore(name: string)
+    clearAsk()
+    askStore = name
+    askFor = name
+    askSync = true
+    nav = go(nav, "/add")
+  action openStore(id: string)
+    nav = push(top(nav).name == "add" ? back(nav) : nav, path("store", id))
+  action goBack
+    nav = back(nav)
+  action countAt(id: string)
+    picked = id
+    nav = select(nav, "stock")
   action answer(id: string, status: string)
     send answered = answerRequest(code, id, status, "")
   action askDecline(id: string, store: string, org: string)
@@ -398,13 +412,16 @@ component App
   action decline
     if declineReason.trim() != ""
       send answered = answerRequest(code, declineId, "declined", declineReason.trim())
-  action askAgain(q: StoreRequest)
-    askStore = q.store
-    askFor = q.store
-    askOwner = q.ownerName
-    askEmail = q.ownerEmail
-    askPhone = q.ownerPhone
-    askRegister = q.register
+  action askAgain(store: string)
+    match first(myRequests.filter(q => q.storeId == store))
+      case some(q)
+        syncStore(q.store)
+        askOwner = q.ownerName
+        askEmail = q.ownerEmail
+        askPhone = q.ownerPhone
+        askRegister = q.register
+      case none
+        closeAdd()
   action copyLink(url: string)
     send copied = copyText(url)
     copiedLink = url
@@ -552,13 +569,10 @@ component App
   action dismissUndo
     undoShown = false
 
-  action editNew(list: string, v: string)
-    if list == "products"
-      newProduct = v
-    else
-      newStore = v
+  action editNew(v: string)
+    newProduct = v
   action addNew(list: string)
-    let name = (list == "products" ? newProduct : newStore).trim()
+    let name = (list == "products" ? newProduct : askStore).trim()
     if name != "" and not pending(added) and (list == "products" ? dupProduct : dupStore) == ""
       send added = addName(code, list, name)
       lastWrite = "added"
@@ -570,8 +584,9 @@ component App
     if replyError(added) == ""
       if addingTo == "products" and newProduct.trim() == addedName
         newProduct = ""
-      if addingTo == "stores" and newStore.trim() == addedName
-        newStore = ""
+      if addingTo == "stores" and askStore.trim() == addedName
+        clearAsk()
+        closeAdd()
   action askRemove(list: string, id: string, name: string)
     doomedList = list
     doomedId = id
@@ -580,11 +595,13 @@ component App
   action remove
     send removed = removeName(code, doomedList, doomedId)
     lastWrite = "removed"
+    if top(nav).name == "store"
+      nav = back(nav)
 
   view
     // navigationBack names the sheet's close button: a swipe down presses it.
     // Android otherwise draws white status-bar icons over the white header (seen on a Pixel 7, API 33).
-    main navigationKey=`${top(nav).id}` navigationBack="close" navigate=follow sync=outboxDue testId="app" width="100%" height="100%"
+    main navigationKey=`${top(nav).id}` navigationBack=(top(nav).name == "add" ? "add-close" : "close") navigate=follow sync=outboxDue testId="app" width="100%" height="100%"
       display="flex" flex-direction="column" color-scheme="light" background-color="surface" status-bar-style=(android ? "dark-content" : "auto")
       // The tabs stay in the tree while signed out, hidden, so the routes keep their panels.
       column flex=1 min-height=0 position="relative" display=(signedIn ? "flex" : "none")
@@ -702,32 +719,16 @@ component App
                                   text `Why: ${q.reason}` testId=`queue-reason-${q.orgName}-${q.store}` font="-exact-subheadline" overflow-wrap="break-word"
                               column testId=`queue-status-${q.orgName}-${q.store}` flex-shrink=0 align-self="center"
                                 Level(label=statusLabel(q.status), tone=statusTone(q.status))
-              else if e.name == "requests"
-                column navigationKey=`${e.id}` navigationScroll="ask-form" position="absolute" inset=0 display="flex" flex-direction="column"
-                  header display="flex" align-items="center" padding="8px 16px"
-                    text "Sync a Store" role="heading" aria-level=1 flex=1
-                  list id="ask-form" appearance="auto" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box"
-                    if shownRequests.length > 0
-                      section
-                        header padding-top=20
-                          text "Your Requests"
-                        for q in shownRequests key=q.id
-                          row testId=`request-${q.store}` align-items="flex-start" gap=12
-                            column flex=1 min-width=0 gap=4
-                              text q.store font="-exact-headline"
-                              if requestHint(q.status) != ""
-                                text requestHint(q.status) font="-exact-footnote" color="-exact-secondary-label"
-                              if q.reason != ""
-                                text q.reason testId=`request-reason-${q.store}` font="-exact-subheadline"
-                                row
-                                  BrandButton(label="Fix and Ask Again", name=`Fix and ask again for ${q.store}`, kind="quiet", wide=false, disabled=false, press=askAgain(q), id=`ask-again-${q.store}`)
-                            column testId=`request-status-${q.store}` flex-shrink=0 align-self="center"
-                              Level(label=statusLabel(q.status), tone=statusTone(q.status))
+              else if e.name == "add"
+                column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="add-form" position="absolute" inset=0 display="flex" flex-direction="column"
+                  header display="flex" align-items="center" column-gap="8px" padding="8px 16px"
+                    button id="add-close" press=closeAdd aria-label="Close" testId="add-close"
+                      image "symbol:close"
+                    text "Add a Store" role="heading" aria-level=2 flex=1
+                  list id="add-form" appearance="auto" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box"
                     section
-                      header padding-top=20
-                        text (shownRequests.length > 0 ? "Sync Another Store" : "Which Store Do You Sell At?")
                       row
-                        input type="search" value=askStore input=editAskStore maxlength=100 placeholder="Search or type a store name" aria-label="Store name" autocomplete="off" testId="ask-store" flex=1 min-width=0
+                        input type="search" value=askStore input=editAskStore submit=addNew("stores") maxlength=100 placeholder="Search or type a store name" aria-label="Store name" autocomplete="off" testId="ask-store" flex=1 min-width=0
                       for h in askChips key=h.name
                         button press=pickAsked(h.name) testId=`ask-pick-${h.name}`
                           image "symbol:icon.storefront" aria-hidden=true color="-exact-secondary-label"
@@ -735,35 +736,90 @@ component App
                           if h.connected
                             Level(label="Synced", tone="ok")
                       footer
-                        text "When a store is synced, its sales reach Consign without counting by hand."
-                    if askReady and askConnected
+                        text (storeNote != "" ? storeNote : askReady ? "" : "Pick a store already in Consign, or type a new one.") role=(storeNote != "" ? "alert" : "status") testId="add-note-stores"
+                    if askReady and dupStore != "" and not askSync
+                      section testId="ask-mine"
+                        button press=openStore(dupStore) testId="ask-open-mine"
+                          text `${askStore.trim()} is already on your list.` flex=1 min-width=0
+                          image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
+                    else if askReady and askConnected
                       section testId="ask-connected"
                         row gap=12
                           image "symbol:checkmark" aria-hidden=true color="-exact-system-green"
-                          text `${askStore.trim()} is already synced. Add it and its sales show up in your stores.` flex=1 min-width=0
+                          text `${askStore.trim()} is synced. Add it and its sales lower your counts on their own.` flex=1 min-width=0
+                        row
+                          BrandButton(label=(pending(requested) ? "Adding…" : "Add Store"), name="Add Store", kind="primary", wide=true, disabled=(not askCanSend), press=sendRequest, id="send-request")
+                        footer
+                          text (requestFailed ? replyError(requested) : "") role="alert" testId="request-note"
+                    else if askReady and not askSync
+                      section
+                        header padding-top=20
+                          text "How to Track It"
+                        button press=chooseSync testId="choose-sync"
+                          column flex=1 min-width=0 gap=2
+                            text "Sync with the Store"
+                            text "Sales lower your counts on their own. We ask the owner to approve, once." font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
+                        button press=addNew("stores") testId="keep-unsynced"
+                          column flex=1 min-width=0 gap=2
+                            text "Keep It Unsynced"
+                            text "You count stock by hand. You can sync it later." font="-exact-footnote" color="-exact-secondary-label"
+                          image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
                     else if askReady
                       section
                         header padding-top=20
                           text "Who Should We Contact?"
-                        row
+                        column gap=8 align-items="stretch"
                           input value=askOwner input=editAskOwner maxlength=100 placeholder="Owner’s name" aria-label="Owner’s name" autocomplete="off" autocapitalize="words" testId="ask-owner" flex=1 min-width=0
-                        row
-                          input type="email" value=askEmail input=editAskEmail placeholder="Email" aria-label="Owner’s email" autocapitalize="none" autocorrect="off" testId="ask-email" flex=1 min-width=0
-                        row
+                          input type="email" value=askEmail input=editAskEmail placeholder="Owner’s email" aria-label="Owner’s email" autocapitalize="none" autocorrect="off" testId="ask-email" flex=1 min-width=0
                           input type="tel" value=askPhone input=editAskPhone maxlength=30 placeholder="Phone" aria-label="Owner’s phone" inputmode="tel" autocomplete="off" testId="ask-phone" flex=1 min-width=0
                         row
-                          text "Register" flex=1
-                          select value=askRegister change=setRegister aria-label="Their register" testId="ask-register"
+                          text "Rings Up Sales On" flex=1
+                          select value=askRegister change=setRegister aria-label="What the store rings up sales on" testId="ask-register"
                             for r in ["unsure", "square", "clover", "lightspeed", "other"] key=r
                               option (r == "unsure" ? "Not sure" : r == "other" ? "Something else" : registerLabel(r)) value=r
                         footer
-                          text "We’ll reach out to the owner to sync their store. An email or a phone number is enough."
-                    if askReady
+                          text "An email or a phone number is enough."
                       section
-                        row
-                          BrandButton(label=(pending(requested) ? "Sending…" : askConnected ? "Add Store" : "Send Request"), name=(askConnected ? "Add Store" : "Send Request"), kind="primary", wide=true, disabled=(not askCanSend), press=sendRequest, id="send-request")
+                        column gap=4 align-items="stretch"
+                          BrandButton(label=(pending(requested) ? "Sending…" : "Ask to Sync"), name="Ask to Sync", kind="primary", wide=true, disabled=(not askCanSend), press=sendRequest, id="send-request")
+                          BrandButton(label="Keep It Unsynced Instead", name="Keep it unsynced instead", kind="quiet", wide=false, disabled=false, press=addNew("stores"), id="keep-unsynced-instead")
                         footer
                           text (requestNote) role=(requestFailed ? "alert" : "status") testId="request-note"
+              else if e.name == "store"
+                column navigationKey=`${e.id}` navigationScroll=`store-page-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column"
+                  for st in stores.items.filter(x => x.id == e.params.id) key=st.id
+                    header display="flex" align-items="center" gap="4px" padding="8px 16px"
+                      button id="close" press=goBack aria-label="Back to Stores" testId="store-back"
+                        image "symbol:back"
+                      text st.name role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="break-word" white-space="normal" text-overflow="clip" testId="store-title"
+                    list id=`store-page-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box"
+                      section
+                        column align-items="flex-start" gap=4
+                          column testId="store-status"
+                            Level(label=storeLabel(st.status), tone=storeTone(st.status))
+                          if st.status == "pending"
+                            text (requestHint(lastStatus(myRequests, st.id)) == "" ? "We’ll contact the owner" : requestHint(lastStatus(myRequests, st.id))) font="-exact-footnote" color="-exact-secondary-label" testId="store-hint"
+                        if st.status == "synced"
+                          text "Once your products are matched, its sales lower your counts on their own."
+                        else if st.status == "pending"
+                          text "Count it by hand while you wait. When the owner approves, it syncs on its own."
+                        else if lastStatus(myRequests, st.id) == "declined"
+                          text `Your request was declined: ${lastReason(myRequests, st.id)}` testId="store-reason"
+                        else
+                          text "You count stock here by hand. Sync it and sales lower your counts on their own."
+                      section
+                        column gap=4 align-items="stretch"
+                          if st.status == "unsynced" and lastStatus(myRequests, st.id) == "declined"
+                            BrandButton(label="Fix and Ask Again", name=`Fix and ask again for ${st.name}`, kind="primary", wide=true, disabled=false, press=askAgain(st.id), id="ask-again")
+                          else if st.status == "unsynced"
+                            BrandButton(label="Sync This Store", name=`Sync ${st.name}`, kind="primary", wide=true, disabled=false, press=syncStore(st.name), id="sync-store")
+                          BrandButton(label="Count Stock Here", name=`Count stock at ${st.name}`, kind=(st.status == "unsynced" ? "quiet" : "primary"), wide=(st.status != "unsynced"), disabled=false, press=countAt(st.id), id="count-here")
+                        footer
+                          text (st.out + st.low == 0 ? "" : `${st.out} out, ${st.low} low`) testId="store-totals"
+                      section
+                        button press=askRemove("stores", st.id, st.name) destructive=true testId="remove-store"
+                          text "Remove Store"
               else
                 column navigationKey=`${e.id}` navigationBar=(android ? "none" : "auto") position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand"
                   // The route's first child, so on iOS it is the platform's navigation bar with a large title.
@@ -878,40 +934,33 @@ component App
                     else
                       list appearance="auto" listStyle="plain" flex=1 min-height=0
                         section
-                          row gap=8
-                            input value=(t.name == "products" ? newProduct : newStore) input=editNew(t.name) submit=addNew(t.name) maxlength=100
-                              placeholder=(t.name == "products" ? "New product, e.g. Oat milk 1L" : "New store location")
-                              aria-label=(t.name == "products" ? "New product" : "New store") testId=`new-${t.name}` flex=1 min-width=0
-                              aria-invalid=((t.name == "products" ? productNote : storeNote) != "")
-                            BrandButton(label="Add", name=(t.name == "products" ? "Add product" : "Add store"), kind="primary", wide=false, disabled=((t.name == "products" ? dupProduct : dupStore) != ""), press=addNew(t.name), id=`add-${t.name}`)
+                          if t.name == "products"
+                            row gap=8
+                              input value=newProduct input=editNew submit=addNew("products") maxlength=100 placeholder="New product, e.g. Oat milk 1L"
+                                aria-label="New product" testId="new-products" flex=1 min-width=0 aria-invalid=(productNote != "")
+                              BrandButton(label="Add", name="Add product", kind="primary", wide=false, disabled=(dupProduct != ""), press=addNew("products"), id="add-products")
+                          else
+                            row
+                              BrandButton(label="Add a Store", name="Add a Store", kind="primary", wide=true, disabled=false, press=openAdd, id="open-add")
                           footer
-                            text (t.name == "products" ? productNote : storeNote) role="status" testId=`add-note-${t.name}`
-                        if t.name == "stores" and suggested.query == newStore.trim() and suggested.names.length > 0
-                          section testId="suggestions"
-                            header padding-top=20
-                              text "Already in Consign"
-                            for n in suggested.names key=n
-                              button press=addSuggested(n) testId=`suggest-${n}`
-                                image "symbol:add" aria-hidden=true
-                                text n flex=1 min-width=0
+                            text (t.name == "products" ? productNote : "") role="status" testId=`add-note-${t.name}`
                         section
                           for it in (t.name == "products" ? products.items : stores.items) key=it.id
-                            if host.web
-                              row gap=12 testId=`${t.name}-${it.id}`
+                            if t.name == "stores"
+                              button press=openStore(it.id) delete=askRemove("stores", it.id, it.name) testId=`stores-${it.id}` aria-label=`${it.name}, ${storeLabel(it.status)}`
+                                text it.name flex=1 min-width=0 overflow-wrap="break-word" testId=`open-store-${it.name}`
+                                if it.status != "unsynced"
+                                  Level(label=storeLabel(it.status), tone=storeTone(it.status))
+                                image "symbol:forward-chevron" disclosure="always" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
+                            else if host.web
+                              row gap=12 testId=`products-${it.id}`
                                 text it.name flex=1 min-width=0 overflow-wrap="break-word"
-                                BrandButton(label=(t.name == "stores" ? "Remove" : "Delete"), name=`${t.name == "stores" ? "Remove" : "Delete"} ${it.name}`, kind="danger", wide=false, disabled=false, press=askRemove(t.name, it.id, it.name), id=`${t.name}-${it.id}-delete`)
+                                BrandButton(label="Delete", name=`Delete ${it.name}`, kind="danger", wide=false, disabled=false, press=askRemove("products", it.id, it.name), id=`products-${it.id}-delete`)
                             else
-                              row delete=askRemove(t.name, it.id, it.name) testId=`${t.name}-${it.id}`
+                              row delete=askRemove("products", it.id, it.name) testId=`products-${it.id}`
                                 text it.name overflow-wrap="break-word"
-                        if t.name == "stores" and email != ""
-                          section
-                            header padding-top=20
-                              text "Register Sales"
-                            link href="/requests" testId="open-requests"
-                              column flex=1 min-width=0 gap=2
-                                text "Sync a Store"
-                                text "Get sales from a store’s register" font="-exact-footnote" color="-exact-secondary-label"
-                              image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
+                          footer
+                            text (t.name == "stores" and stores.items.length > 0 ? "Synced stores lower your counts as they sell. You count unsynced stores by hand." : "")
       // The tabs. On a wide web window, a web app's row across the top (order -1), centred to the content's width; on a phone-width one, a tab bar at the bottom.
       // On a phone, left to the platform: iOS's tab bar at the bottom, in reach of a thumb.
       // accent-color tints the selected tab (and each tab's screen) in the brand brown, not iOS's blue.

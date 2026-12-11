@@ -226,21 +226,37 @@ test "add stores and products, delete a product"
   stored code "test-code"
   clock data
   tap "tab-stores"
-  type "new-stores" "Downtown"
-  tap "add-stores"
+  tap "open-add"
+  clock settle
+  type "ask-store" "Downtown"
+  tap "keep-unsynced"
   clock data
-  expect state newStore == ""
+  clock settle
+  expect state askStore == ""
+  expect state nav.tabs.2.stack.length == 1
   expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
-  // The same name again, in any case, says so under the field as it's typed, and can't be added.
-  type "new-stores" "downtown"
-  expect text "add-note-stores" == "“Downtown” is already on the list."
-  expect disabled "add-stores"
-  type "new-stores" key "Enter"
+  expect state stores.items.0.status == "unsynced"
+  // The same name again, in any case, offers the store already on the list instead of adding it.
+  tap "open-add"
+  clock settle
+  type "ask-store" "downtown"
+  expect tree has "ask-open-mine"
+  expect tree missing "keep-unsynced"
+  type "ask-store" key "Enter"
   clock data
-  expect state newStore == "downtown"
   expect state stores.items.length == 1
-  type "new-stores" ""
-  expect text "add-note-stores" == ""
+  tap "ask-open-mine"
+  clock settle
+  expect text "store-title" == "Downtown"
+  expect text "store-status" == "Unsynced"
+  tap "remove-store"
+  clock settle
+  tap "remove-cancel"
+  clock settle
+  tap "store-back"
+  clock settle
+  expect state nav.tabs.2.stack.length == 1
+  expect state stores.items.length == 1
   tap "tab-products"
   type "new-products" "House Blend"
   tap "add-products"
@@ -274,9 +290,12 @@ test "a store and a product added offline take taps and a typed count, and reach
   expect state newProduct == ""
   expect state products.items.0.name == "Oat milk"
   tap "tab-stores"
-  type "new-stores" "Airport"
-  tap "add-stores"
+  tap "open-add"
+  clock settle
+  type "ask-store" "Airport"
+  tap "keep-unsynced"
   clock data
+  clock settle
   expect state stores.items.0.name == "Airport"
   tap "tab-stock"
   clock data
@@ -614,7 +633,9 @@ test "the admin adds a business and a person, who signs in to its stores and add
   clock settle
   tap "tab-stores"
   clock settle
-  tap "open-requests"
+  tap "open-add"
+  clock settle
+  tap "add-close"
   clock settle
   tap "tab-account"
   clock settle
@@ -643,15 +664,19 @@ test "the admin adds a business and a person, who signs in to its stores and add
   expect tree missing "open-businesses"
   tap "tab-stores"
   clock data
-  type "new-stores" "dow"
+  tap "open-add"
+  clock settle
+  type "ask-store" "dow"
   clock +200
-  type "new-stores" "down"
+  type "ask-store" "down"
   clock +200
   clock data
-  expect tree missing "suggest-Downtown"
+  expect tree missing "ask-pick-Downtown"
   clock +100
   clock data
-  tap "suggest-Downtown"
+  expect tree missing "ask-pick-Airport"
+  tap "ask-pick-Downtown"
+  tap "keep-unsynced"
   clock data
   clock +10000
   clock data
@@ -665,26 +690,31 @@ test "a business asks for a store, which the admin marks synced from the Admin t
   clock settle
   tap "tab-stores"
   clock data
-  tap "open-requests"
+  tap "open-add"
   clock settle
   expect tree missing "ask-owner"
   type "ask-store" "Green Co-op"
+  expect tree missing "ask-owner"
+  tap "choose-sync"
   type "ask-owner" "Pat Owner"
   expect text "request-note" == "Add the owner’s name and an email or phone number."
   type "ask-email" "pat@coop.example"
   type "ask-phone" "555-010-2030"
   type "ask-register" "clover"
-  expect text "request-note" == ""
+  expect text "request-note" == "The store shows up now, so you can count it by hand while you wait."
   tap "send-request"
   clock data
+  clock settle
   expect state askStore == ""
-  expect text "request-status-Green Co-op" == "Requested"
-  type "ask-store" "green co-op"
-  type "ask-owner" "Pat Owner"
-  type "ask-email" "pat@coop.example"
-  tap "send-request"
-  clock data
-  expect text "request-note" == "You already asked for “green co-op”."
+  expect state nav.tabs.2.stack.length == 1
+  expect state stores.items.length == 1
+  expect state stores.items.0.status == "pending"
+  tap "open-store-Green Co-op"
+  clock settle
+  expect text "store-status" == "Sync pending"
+  expect text "store-hint" == "We’ll contact the owner"
+  back
+  clock settle
   tap "tab-account"
   clock settle
   clock data
@@ -703,12 +733,12 @@ test "a business asks for a store, which the admin marks synced from the Admin t
   tap "copy-clover-Off By One-Green Co-op"
   clock data
   expect text "copy-clover-Off By One-Green Co-op" == "Copied"
-  expect state stores.items.length == 0
   tap "mark-connected-Off By One-Green Co-op"
   clock data
   expect text "queue-status-Off By One-Green Co-op" == "Synced"
   expect state stores.items.length == 1
   expect state stores.items.0.name == "Green Co-op"
+  expect state stores.items.0.status == "synced"
 
 test "the admin declines with a reason, and the business fixes the request and asks again"
   type "email" "admin@example.com"
@@ -718,9 +748,10 @@ test "the admin declines with a reason, and the business fixes the request and a
   clock settle
   tap "tab-stores"
   clock data
-  tap "open-requests"
+  tap "open-add"
   clock settle
   type "ask-store" "Farm Stand"
+  tap "choose-sync"
   type "ask-owner" "Sam"
   type "ask-phone" "555-010-2030"
   tap "send-request"
@@ -741,9 +772,14 @@ test "the admin declines with a reason, and the business fixes the request and a
   tap "tab-stores"
   clock settle
   clock data
-  expect text "request-status-Farm Stand" == "Declined"
-  expect text "request-reason-Farm Stand" == "That number rings a fax machine."
-  tap "ask-again-Farm Stand"
+  expect state stores.items.0.status == "unsynced"
+  tap "open-store-Farm Stand"
+  clock settle
+  expect text "store-status" == "Unsynced"
+  expect text "store-reason" == "Your request was declined: That number rings a fax machine."
+  tap "ask-again"
+  clock settle
+  expect tree has "ask-owner"
   expect state askStore == "Farm Stand"
   expect state askOwner == "Sam"
   expect state askPhone == "555-010-2030"
@@ -754,5 +790,12 @@ test "the admin declines with a reason, and the business fixes the request and a
   expect state myRequests.0.status == "requested"
   expect state myRequests.0.ownerPhone == "555-010-9999"
   expect state myRequests.1.reason == "That number rings a fax machine."
-  expect text "request-status-Farm Stand" == "Requested"
-  expect tree missing "request-reason-Farm Stand"
+  expect state stores.items.0.status == "pending"
+  expect text "store-status" == "Sync pending"
+  tap "remove-store"
+  clock settle
+  tap "remove-confirm"
+  clock data
+  clock settle
+  expect state nav.tabs.2.stack.length == 1
+  expect state stores.items.length == 0

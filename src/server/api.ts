@@ -37,13 +37,16 @@ const names = async (db: Client, list: List, old: boolean, org: string) =>
         sql: list === 'stores'
           ? `SELECT s.id, s.name,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) = 0), 0) AS out,
-               coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) BETWEEN 1 AND ${LOW}), 0) AS low
+               coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) BETWEEN 1 AND ${LOW}), 0) AS low,
+               CASE WHEN ${CONNECTED_REGISTER} IS NOT NULL OR EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.status = 'connected') THEN 'synced'
+                 WHEN EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.${OPEN}) THEN 'pending'
+                 ELSE 'unsynced' END AS status
              FROM stores s JOIN org_stores l ON l.store_id = s.id AND l.org_id = ?1 LEFT JOIN products p ON p.org_id = ?1 AND ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
              GROUP BY s.id ORDER BY s.name`
           : 'SELECT id, name, 0 AS out, 0 AS low FROM products WHERE org_id = ? ORDER BY name',
         args: [org],
       })
-    ).rows.map((r) => ({ id: r.id, name: String(r.name), out: Number(r.out), low: Number(r.low) })),
+    ).rows.map((r) => ({ id: r.id, name: String(r.name), out: Number(r.out), low: Number(r.low), ...(list === 'stores' && { status: String(r.status) }) })),
     old,
   );
 
@@ -181,11 +184,17 @@ async function square(req: Request, path: string, db: Client, signing: string): 
     const fields = [t.merchant_id, t.access_token, t.refresh_token, t.expires_at];
     if (!res.ok || !fields.every((f): f is string => typeof f === 'string' && !!f)) return failed();
     // Approving again replaces the tokens.
-    await db.execute({
-      sql: `INSERT INTO square_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = ?6`,
-      args: [...fields, Date.now(), store],
-    });
+    await db.batch(
+      [
+        {
+          sql: `INSERT INTO square_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = ?6`,
+          args: [...fields, Date.now(), store],
+        },
+        ...answerRequests(store),
+      ],
+      'write',
+    );
   } catch {
     return failed();
   }
@@ -209,11 +218,21 @@ type CloverToken = { access_token: string; refresh_token: string; access_token_e
 const isCloverToken = (t: Record<string, unknown>): t is CloverToken =>
   typeof t.access_token === 'string' && !!t.access_token && typeof t.refresh_token === 'string' && !!t.refresh_token && Number.isSafeInteger(t.access_token_expiration);
 const saveClover = (db: Client, merchantId: string, t: CloverToken, store: string | null = null) =>
-  db.execute({
-    sql: `INSERT INTO clover_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-          ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = coalesce(?6, store_id)`,
-    args: [merchantId, t.access_token, t.refresh_token, t.access_token_expiration, Date.now(), store],
-  });
+  db.batch(
+    [
+      {
+        sql: `INSERT INTO clover_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+              ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = coalesce(?6, store_id)`,
+        args: [merchantId, t.access_token, t.refresh_token, t.access_token_expiration, Date.now(), store],
+      },
+      ...(store === null ? [] : answerRequests(store)),
+    ],
+    'write',
+  );
+const answerRequests = (store: string) => [
+  { sql: `INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE store_id = ? AND ${OPEN}`, args: [store] },
+  { sql: `UPDATE store_requests SET status = 'connected' WHERE store_id = ? AND ${OPEN}`, args: [store] },
+];
 const cloverPost = async (path: string, body: Record<string, string>) => {
   const res = await fetch(cloverHosts().api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const t: Record<string, unknown> = await res.json().catch(() => ({}));
@@ -501,7 +520,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send({ admin: who.admin });
     case 'GET requests': {
       const rs = await db.execute({
-        sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, reason, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
+        sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, reason, store_id, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',
         args: [org],
       });
       return send(
@@ -514,6 +533,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           register: String(r.register),
           status: String(r.status),
           reason: String(r.reason),
+          storeId: r.store_id === null ? '' : String(r.store_id),
           at: Number(r.at),
         })),
       );
@@ -556,11 +576,19 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (!ownerName || ownerName.length > 100 || !reachable || typeof register !== 'string' || !REGISTERS.includes(register)) {
         return send({ error: 'Enter the owner’s name, an email or phone number to reach them, and the store’s register.' }, 400);
       }
-      const res = await db.execute({
-        sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, owner_phone, register, status, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'requested', ?8
-              WHERE NOT EXISTS (SELECT 1 FROM store_requests WHERE org_id = ?2 AND lower(store) = lower(?3) AND ${OPEN})`,
-        args: [requestId, org, named, ownerName, ownerEmail, ownerPhone, register, Date.now()],
-      });
+      const [, res] = await db.batch(
+        [
+          { sql: 'INSERT INTO stores (id, name) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM stores WHERE lower(name) = lower(?2))', args: [crypto.randomUUID(), named] },
+          {
+            sql: `INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, owner_phone, register, status, store_id, at)
+                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'requested', (SELECT id FROM stores WHERE lower(name) = lower(?3) ORDER BY id LIMIT 1), ?8
+                  WHERE NOT EXISTS (SELECT 1 FROM store_requests WHERE org_id = ?2 AND lower(store) = lower(?3) AND ${OPEN})`,
+            args: [requestId, org, named, ownerName, ownerEmail, ownerPhone, register, Date.now()],
+          },
+          { sql: 'INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE id = ?', args: [requestId] },
+        ],
+        'write',
+      );
       return res.rowsAffected ? send({ ok: true, id: requestId }, 201) : send({ error: `You already asked for “${named}”.` }, 409);
     }
     case 'GET queue': {
