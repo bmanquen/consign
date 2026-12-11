@@ -352,7 +352,7 @@ const isPhone = (v: string) => v.length <= 30 && /^\+?[\d\s().-]*$/.test(v) && (
 const CONNECTED_REGISTER = `CASE WHEN EXISTS (SELECT 1 FROM square_connections c WHERE c.store_id = s.id) THEN 'square'
   WHEN EXISTS (SELECT 1 FROM clover_connections c WHERE c.store_id = s.id) THEN 'clover' END`;
 const INVITE_DAYS = 7;
-const NO_INVITE = 'This invite link has expired. Ask for a new one.';
+const NO_INVITE = 'This invite link was already used or has expired. Ask for a new one.';
 const invited = async (db: Client, id: unknown) => {
   if (!isKey(id)) return undefined;
   const row = (
@@ -361,7 +361,7 @@ const invited = async (db: Client, id: unknown) => {
       args: [id, new Date().toISOString()],
     })
   ).rows[0];
-  return row ? { org: String(row.id), name: String(row.name) } : undefined;
+  return row ? { id, org: String(row.id), name: String(row.name) } : undefined;
 };
 const exists = async (db: Client, table: 'organization' | 'stores', id: string) => (await db.execute({ sql: `SELECT 1 FROM ${table} WHERE id = ?`, args: [id] })).rows.length > 0;
 
@@ -504,8 +504,18 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
     args: [email, org],
   });
   if (elsewhere.rows.length) return send({ error: `${email} already has an account with ${String(elsewhere.rows[0].name)}. Sign in instead.` }, 409);
+  if (invite) {
+    const claimed = await db.execute({
+      sql: "UPDATE invitation SET status = 'accepted', email = ?2 WHERE id = ?1 AND email = '' AND status = 'pending' AND expiresAt > ?3",
+      args: [invite.id, email, new Date().toISOString()],
+    });
+    if (!claimed.rowsAffected) return send({ error: NO_INVITE }, 404);
+  }
   const reset = await auth('reset-password', { email, otp, password });
-  if (!reset.ok) return reset;
+  if (!reset.ok) {
+    if (invite) await db.execute({ sql: "UPDATE invitation SET status = 'pending', email = '' WHERE id = ? AND email = ? AND status = 'accepted'", args: [invite.id, email] });
+    return reset;
+  }
   await db.batch(
     [
       ...(invite

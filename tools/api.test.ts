@@ -1048,7 +1048,7 @@ test('asking for sign-up codes is limited per address, and a refused ask creates
   }
 });
 
-test('an invite link joins its business, until it expires', async () => {
+test('an invite link lets one person join its business, once, until it expires', async () => {
   const token = await admin();
   await json('POST', '/orgs', { name: 'Sheets Farm' }, token);
   const farm = (await json('GET', '/orgs', undefined, token)).orgs.find((o: { name: string }) => o.name === 'Sheets Farm');
@@ -1056,18 +1056,29 @@ test('an invite link joins its business, until it expires', async () => {
   expect(invite.id).toMatch(/^[\w-]{20,}$/);
   expect(await json('GET', `/invites/${invite.id}`, undefined, '')).toEqual({ business: 'Sheets Farm' });
   expect((await call('GET', '/invites/nope', undefined, '')).status).toBe(404);
-  expect((await signUp('jo@farm.example', { invite: invite.id })).status).toBe(200);
-  expect((await signUp('sam@farm.example', { invite: invite.id })).status).toBe(200);
-  const jo = await signIn('jo@farm.example');
-  expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false });
-  expect((await json('GET', '/orgs', undefined, token)).orgs.find((o: { id: string }) => o.id === farm.id).people.map((p: { email: string; role: string }) => [p.email, p.role])).toEqual([
-    ['jo@farm.example', 'owner'],
-    ['sam@farm.example', 'member'],
-  ]);
+  for (const email of ['jo@farm.example', 'sam@farm.example']) expect((await call('POST', '/signup/code', { email, invite: invite.id }, '')).status).toBe(200);
+  const finish = (email: string, password: string) => call('POST', '/signup', { email, otp: mail[email], password, invite: invite.id }, '');
+  const both = await Promise.all([finish('jo@farm.example', PASSWORD), finish('sam@farm.example', 'sam farm password')]);
+  expect(both.map((r) => r.status).sort()).toEqual([200, 404]);
+  const [joined, late] = both[0].status === 200 ? ['jo@farm.example', 'sam@farm.example'] : ['sam@farm.example', 'jo@farm.example'];
+  expect((await json('GET', '/orgs', undefined, token)).orgs.find((o: { id: string }) => o.id === farm.id).people.map((p: { email: string; role: string }) => [p.email, p.role])).toEqual([[joined, 'owner']]);
+  expect(await signIn(late, late === 'jo@farm.example' ? PASSWORD : 'sam farm password')).toBe('');
+  expect((await call('GET', `/invites/${invite.id}`, undefined, '')).status).toBe(404);
+  const used = await call('POST', '/signup/code', { email: 'third@farm.example', invite: invite.id }, '');
+  expect([used.status, (await used.json()).error]).toEqual([404, 'This invite link was already used or has expired. Ask for a new one.']);
+  const fresh = await json('POST', `/orgs/${farm.id}/invite`, {}, token);
+  await db.execute('DELETE FROM rate_limit');
+  expect((await call('POST', '/signup/code', { email: late, invite: fresh.id }, '')).status).toBe(200);
+  const wrong = await call('POST', '/signup', { email: late, otp: mail[late] === '000000' ? '111111' : '000000', password: PASSWORD, invite: fresh.id }, '');
+  expect(wrong.status).toBe(400);
+  expect(await json('GET', `/invites/${fresh.id}`, undefined, '')).toEqual({ business: 'Sheets Farm' });
+  expect((await call('POST', '/signup', { email: late, otp: mail[late], password: PASSWORD, invite: fresh.id }, '')).status).toBe(200);
+  expect(await json('GET', '/me', undefined, await signIn(late))).toEqual({ admin: false });
+  const unused = await json('POST', `/orgs/${farm.id}/invite`, {}, token);
   setSystemTime(new Date(Date.now() + 8 * 86_400_000));
   try {
-    expect((await call('GET', `/invites/${invite.id}`, undefined, '')).status).toBe(404);
-    expect((await call('POST', '/signup/code', { email: 'late@farm.example', invite: invite.id }, '')).status).toBe(404);
+    expect((await call('GET', `/invites/${unused.id}`, undefined, '')).status).toBe(404);
+    expect((await call('POST', '/signup/code', { email: 'late@farm.example', invite: unused.id }, '')).status).toBe(404);
     expect(mail['late@farm.example']).toBeUndefined();
   } finally {
     setSystemTime();
