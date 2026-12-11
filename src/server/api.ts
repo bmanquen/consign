@@ -196,7 +196,9 @@ async function square(req: Request, path: string, db: Client, signing: string): 
         (await tx.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ?", args: [merchant] })).rows.map((r) => [String(r.location), String(r.id)]),
       );
       const stores = (await tx.execute('SELECT id, name, register FROM stores')).rows.map((r) => ({ id: String(r.id), name: String(r.name), register: r.register }));
-      const named = stores.find((s) => s.id === store)?.name ?? '';
+      const target = stores.find((s) => s.id === store);
+      if (!target) return expired();
+      const named = target.name;
       const free = open.filter((l) => (placed.get(l.id) ?? store) === store);
       const own = free.find((l) => placed.get(l.id) === store) ?? free.find((l) => l.name === named) ?? free.find((l) => sameName(l.name, named)) ?? free[0];
       if (!own) return page('This Square account has no open location left for this store, so nothing was connected. Ask Consign for help.', 409, clear);
@@ -868,8 +870,6 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send({ ok: true }, 201);
     }
     // Deleting a product deletes its stock counts too; only the signed-in organization's own.
-    // Deleting a store takes it off the signed-in organization's list. Once no business has it and it has
-    // no register, the store and its counts go.
     case 'DELETE :list/:id': {
       if (!isKey(id)) return send({ error: INVALID }, 400);
       if (list === 'products' && !(await db.execute({ sql: 'SELECT 1 FROM products WHERE id = ? AND org_id = ?', args: [id, org] })).rows.length) return send({ ok: true });

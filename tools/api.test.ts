@@ -419,6 +419,27 @@ test('Square accounts approved at once never make two stores with one name, and 
   expect((await db.execute("SELECT name FROM stores WHERE register_location_id LIKE 'down%' ORDER BY name")).rows.map((r) => String(r.name))).toEqual(['Downtown', 'Downtown 2', 'Downtown 3', 'Downtown 4']);
 });
 
+test('a store deleted while Square answers gets no connection and adds no stores', async () => {
+  Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const links = await connectLinks();
+  const start = await get(links.square);
+  const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+  const answer = squareAnswers([CO_OP, { id: 'L2', name: 'Downtown', status: 'ACTIVE' }]);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (url.endsWith('/v2/locations')) expect((await call('DELETE', '/stores/1', undefined, await admin())).status).toBe(200);
+    return answer(url, init);
+  });
+  try {
+    expect((await get(`/square/callback?code=c&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(400);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(0);
+  expect((await db.execute('SELECT count(*) AS n FROM square_connections')).rows[0].n).toBe(0);
+});
+
 test('one Square location approved from two stores at once goes to one of them, and the other is refused', async () => {
   const statuses = await approveAtOnce(['Co-op', 'Market'], () => ({ merchant: 'M1', locations: [CO_OP] }));
   expect(statuses.toSorted()).toEqual([200, 409]);
