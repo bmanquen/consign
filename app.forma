@@ -24,6 +24,8 @@ theme
   low.fill = #fdf1d8  scheme=fixed
   ok.ink = #2f7a46  scheme=fixed
   ok.fill = #e3f4e8  scheme=fixed
+  idle.ink = #6b625b  scheme=fixed
+  idle.fill = #f1e7df  scheme=fixed
   status.saved = #3d9a5b  scheme=fixed
   status.saving = #c8a24a  scheme=fixed
   // The store dropdown's shadow.

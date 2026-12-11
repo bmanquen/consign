@@ -55,10 +55,10 @@ async function names(code: string, list: List, storage: Storage): Promise<Result
     const body = await read(code, `/${list}?ids=text`, timeout);
     if (!body) return 'denied';
     if (!body.every(isRow)) throw new Error('The server returned an invalid list.');
-    return body.map((r) => ({ id: r.id, name: r.name, out: r.out, low: r.low }));
+    return body.map((r) => ({ id: r.id, name: r.name, out: r.out, low: r.low, status: String(field(r, 'status') ?? '') }));
   });
   if (got === 'denied') return { code, denied: true, items: [], offline: false };
-  const items = withAdds(got.value, waiting, list, (id, name) => ({ id, name, out: 0, low: 0 }));
+  const items = withAdds(got.value, waiting, list, (id, name) => ({ id, name, out: 0, low: 0, status: list === 'stores' ? 'unsynced' : '' }));
   return { code, denied: false, items: list === 'stores' ? await withWaitingTotals(storage, waiting, items) : items, offline: got.offline };
 }
 
@@ -295,11 +295,6 @@ const sources: Sources = {
     const body: unknown = await res.json();
     return { admin: field(body, 'admin') === true };
   },
-  suggestStores: async ([code, query]) => {
-    if (code === '' || query.length < 2) return { query, names: [] };
-    const body = (await read(code, `/store-names?q=${encodeURIComponent(query)}`)) ?? [];
-    return { query, names: body.filter((n): n is string => typeof n === 'string') };
-  },
   loadOrgs: async ([code, admin]) => {
     if (code === '' || !admin) return { orgs: [] };
     const res = await request(code, '/orgs');
@@ -332,6 +327,7 @@ const sources: Sources = {
       register: text(r, 'register'),
       status: text(r, 'status'),
       reason: text(r, 'reason'),
+      storeId: text(r, 'storeId'),
       at: Number(field(r, 'at') ?? 0),
     }));
   },
