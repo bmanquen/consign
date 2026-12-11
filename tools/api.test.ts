@@ -324,7 +324,7 @@ test('a store owner approves read-only Square access, and only their own browser
   expect(await registers()).toEqual([['Co-op', 'square', 'M1', 'L1']]);
 });
 
-test('a Square account with several locations sets the linked store’s and adds one store for each other, once', async () => {
+test('a Square account with several locations sets the linked store’s and adds a store of its own for each other, once', async () => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
   const links = await connectLinks();
@@ -347,21 +347,26 @@ test('a Square account with several locations sets the linked store’s and adds
   const otherCoOp = { id: 'L4', name: 'co-op ', status: 'ACTIVE' };
   expect(await approve([downtown, otherCoOp, CO_OP, airport, closed])).toBe(200);
   const expected = [
-    ['Airport', 'square', 'M1', 'L2'],
     ['Co-op', 'square', 'M1', 'L1'],
     ['Downtown', 'square', 'M1', 'L0'],
+    ['airport 2', 'square', 'M1', 'L2'],
     ['co-op 2', 'square', 'M1', 'L4'],
   ];
   expect(await registers()).toEqual(expected);
-  expect((await db.execute("SELECT status FROM store_requests WHERE id = 'q1'")).rows[0].status).toBe('connected');
+  expect((await db.execute("SELECT status FROM store_requests WHERE id = 'q1'")).rows[0].status).toBe('link_sent');
   expect(await approve([downtown, otherCoOp, CO_OP, airport, closed])).toBe(200);
   expect(await approve([airport, downtown, CO_OP, otherCoOp])).toBe(200);
   expect(await registers()).toEqual(expected);
-  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(4);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(5);
   expect((await db.execute("SELECT count(*) AS n FROM org_stores WHERE store_id IN (SELECT id FROM stores WHERE name = 'Downtown')")).rows[0].n).toBe(0);
+  const downtownId = String((await db.execute("SELECT id FROM stores WHERE name = 'Downtown'")).rows[0].id);
+  expect((await addStore('Downtown')).status).toBe(201);
+  expect((await call('DELETE', `/stores/${downtownId}`, undefined, await admin())).status).toBe(200);
+  expect((await call('POST', '/requests', { store: 'Downtown' }, await admin())).status).toBe(201);
+  expect((await db.execute('SELECT store_id FROM org_stores WHERE store_id = ?', [downtownId])).rows.length).toBe(1);
   expect(await approve([])).toBe(409);
   expect(await approve([airport, closed])).toBe(409);
-  expect(await registers()).toEqual(expected);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(5);
   const long = 'L'.repeat(100);
   expect(await approve([downtown, CO_OP, airport, otherCoOp, { id: 'L5', name: long, status: 'ACTIVE' }, { id: 'L6', name: long, status: 'ACTIVE' }])).toBe(200);
   const names = (await db.execute("SELECT name FROM stores WHERE register_location_id IN ('L5', 'L6') ORDER BY register_location_id")).rows.map((r) => String(r.name));

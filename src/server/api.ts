@@ -201,12 +201,9 @@ async function square(req: Request, path: string, db: Client, signing: string): 
       const own = free.find((l) => placed.get(l.id) === store) ?? free.find((l) => l.name === named) ?? free.find((l) => sameName(l.name, named)) ?? free[0];
       if (!own) return page('This Square account has no open location left for this store, so nothing was connected. Ask Consign for help.', 409, clear);
       const taken = new Set(stores.map((s) => s.name.trim().toLowerCase()));
-      const unsynced = stores.filter((s) => s.register === null && s.id !== store);
       const added = open
         .filter((l) => l !== own && !placed.has(l.id))
         .map((l) => {
-          const match = unsynced.findIndex((s) => sameName(s.name, l.name));
-          if (match >= 0) return { location: l.id, store: unsynced.splice(match, 1)[0].id, name: '' };
           const base = l.name.trim();
           let name = base.slice(0, MAX_NAME).trim();
           for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base.slice(0, MAX_NAME - ` ${n}`.length).trim()} ${n}`;
@@ -220,11 +217,10 @@ async function square(req: Request, path: string, db: Client, signing: string): 
           args: [merchant, sealedAccess, sealedRefresh, expires, Date.now(), store],
         },
         { sql: "UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3", args: [own.id, merchant, store] },
-        ...added.flatMap((a) =>
-          a.name
-            ? [{ sql: "INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) VALUES (?3, ?4, 'square', ?2, ?1)", args: [a.location, merchant, a.store, a.name] }]
-            : [{ sql: "UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3", args: [a.location, merchant, a.store] }, ...answerRequests(a.store)],
-        ),
+        ...added.map((a) => ({
+          sql: "INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) VALUES (?3, ?4, 'square', ?2, ?1)",
+          args: [a.location, merchant, a.store, a.name],
+        })),
         ...answerRequests(store),
       ]);
       await tx.commit();
@@ -872,12 +868,12 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send({ ok: true }, 201);
     }
     // Deleting a product deletes its stock counts too; only the signed-in organization's own.
-    // Deleting a store takes it off the signed-in organization's list. Once no business has it, the store
-    // and its counts go.
+    // Deleting a store takes it off the signed-in organization's list. Once no business has it and it has
+    // no register, the store and its counts go.
     case 'DELETE :list/:id': {
       if (!isKey(id)) return send({ error: INVALID }, 400);
       if (list === 'products' && !(await db.execute({ sql: 'SELECT 1 FROM products WHERE id = ? AND org_id = ?', args: [id, org] })).rows.length) return send({ ok: true });
-      const gone = list === 'stores' ? ' AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?2)' : '';
+      const gone = list === 'stores' ? ' AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?2) AND register IS NULL' : '';
       await db.batch(
         [
           ...(list === 'stores'
