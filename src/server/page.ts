@@ -7,5 +7,5 @@ export async function GET(request: Request) {
   const shell = await fetch(new URL('/shell.html', request.url));
   if (!shell.ok) return new Response('The app page is missing from this deploy.', { status: 500 });
   // Any other path still gets the shell, which draws Exact's not-found screen.
-  return new Response(shell.body, { status: page === '' || PAGES.includes(page) || /^store\/[\w-]+$/.test(page) ? 200 : 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
+  return new Response(shell.body, { status: page === '' || PAGES.includes(page) || /^(store|join)\/[\w-]+$/.test(page) ? 200 : 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
 }

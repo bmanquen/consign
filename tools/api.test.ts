@@ -448,7 +448,7 @@ const addVendor = async (org: string, email: string) => {
   const now = new Date().toISOString();
   await db.batch(
     [
-      { sql: "INSERT INTO organization (id, name, slug, createdAt) VALUES (?1, ?1, ?1, ?2)", args: [org, now] },
+      { sql: "INSERT INTO organization (id, name, slug, createdAt, approved_at) VALUES (?1, ?1, ?1, ?2, 1)", args: [org, now] },
       { sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?1, ?1, 1, ?2, ?2)', args: [email, now] },
       { sql: "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?1, ?2, ?1, 'owner', ?3)", args: [email, org, now] },
     ],
@@ -655,11 +655,11 @@ test('the admin adds a business and a person, links its stores, and removing the
   await addStore('Uptown');
   const token = await admin();
   const adminJson = (method: string, path: string, body?: unknown) => json(method, path, body, token);
-  expect(await adminJson('GET', '/me')).toEqual({ admin: true });
+  expect(await adminJson('GET', '/me')).toEqual({ admin: true, approval: '' });
   expect((await adminJson('POST', '/orgs', { name: '  Sheets Farm ' })).ok).toBe(true);
   expect((await call('POST', '/orgs', { name: 'sheets farm' }, token)).status).toBe(409);
   const farm = (await adminJson('GET', '/orgs')).orgs.find((o: { name: string }) => o.name === 'Sheets Farm');
-  expect(farm).toEqual({ id: farm.id, name: 'Sheets Farm', people: [], stores: [] });
+  expect(farm).toEqual({ id: farm.id, name: 'Sheets Farm', approved: true, people: [], stores: [] });
   expect((await call('POST', `/orgs/${farm.id}/people`, { email: 'not an email', role: 'owner' }, token)).status).toBe(400);
   expect((await call('POST', `/orgs/${farm.id}/people`, { email: 'jo@farm.example', role: 'boss' }, token)).status).toBe(400);
   expect((await call('POST', `/orgs/${farm.id}/people`, { email: ' Jo@Farm.example ', role: 'owner' }, token)).status).toBe(200);
@@ -675,7 +675,7 @@ test('the admin adds a business and a person, links its stores, and removing the
   expect(listed.stores).toEqual(['2']);
   expect(await setPassword('jo@farm.example')).toBe(200);
   const jo = await signIn('jo@farm.example');
-  expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false });
+  expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false, approval: '' });
   expect(await json('GET', '/products?ids=text', undefined, jo)).toEqual([]);
   expect((await json('GET', '/stores?ids=text', undefined, jo)).map((s: { name: string }) => s.name)).toEqual(['Uptown']);
   expect((await call('DELETE', `/orgs/${farm.id}/stores/2`, undefined, token)).status).toBe(200);
@@ -692,8 +692,8 @@ test('nobody but the admin reaches the admin endpoints', async () => {
   await setPassword('farm@example.com');
   const farm = await signIn('farm@example.com');
   for (const code of ['team', farm]) {
-    expect(await json('GET', '/me', undefined, code)).toEqual({ admin: false });
-    for (const [method, path, body] of [['GET', '/orgs'], ['POST', '/orgs', { name: 'Mine' }], ['POST', '/orgs/farm/people', { email: 'x@y.example', role: 'owner' }], ['DELETE', '/orgs/farm/people/farm@example.com'], ['POST', '/orgs/farm/stores', { storeId: '1' }], ['DELETE', '/orgs/farm/stores/1']] as const) {
+    expect(await json('GET', '/me', undefined, code)).toEqual({ admin: false, approval: '' });
+    for (const [method, path, body] of [['GET', '/orgs'], ['POST', '/orgs', { name: 'Mine' }], ['POST', '/orgs/farm/people', { email: 'x@y.example', role: 'owner' }], ['DELETE', '/orgs/farm/people/farm@example.com'], ['POST', '/orgs/farm/stores', { storeId: '1' }], ['DELETE', '/orgs/farm/stores/1'], ['POST', '/orgs/farm/invite'], ['POST', '/orgs/farm/approve']] as const) {
       expect([method, path, (await call(method, path, body, code)).status]).toEqual([method, path, 403]);
     }
   }
@@ -981,4 +981,95 @@ test('a synced store always suggests itself by its exact name, and joining it an
   expect((await json('GET', '/requests', undefined, farm)).map((r: { id: string; store: string; status: string }) => [r.id, r.store, r.status])).toEqual([[open.id, 'Market', 'connected']]);
   expect((await json('GET', '/stores?ids=text', undefined, farm)).map((s: { id: string }) => s.id)).toEqual([market]);
   expect((await call('POST', '/requests', { store: 'Market' }, farm)).status).toBe(409);
+});
+
+const signUp = async (email: string, details: { business: string } | { invite: string }, password = PASSWORD) => {
+  const asked = await call('POST', '/signup/code', { email, ...details }, '');
+  if (!asked.ok) return asked;
+  return call('POST', '/signup', { email, otp: mail[email] ?? 'none', password, ...details }, '');
+};
+const WAITING = 'Syncing opens once Brenden approves Sheets Farm.';
+
+test('a business signs up with an emailed code, counts by hand at once, and syncs only once the admin approves it', async () => {
+  await addStore('Green Co-op');
+  const green = String((await db.execute("SELECT id FROM stores WHERE name = 'Green Co-op'")).rows[0].id);
+  await db.execute({ sql: "INSERT INTO square_connections VALUES ('m1', 'a', 'r', '2030-01-01', 0, ?)", args: [green] });
+  expect((await call('POST', '/signup/code', { email: 'not an email', business: 'Sheets Farm' }, '')).status).toBe(400);
+  expect((await call('POST', '/signup/code', { email: 'jo@farm.example', business: ' ' }, '')).status).toBe(400);
+  expect((await call('POST', '/signup/code', { email: 'jo@farm.example', business: 'off by one' }, '')).status).toBe(409);
+  expect(mail['jo@farm.example']).toBeUndefined();
+  expect((await call('POST', '/signup/code', { email: ' Jo@Farm.example ', business: ' Sheets Farm ' }, '')).status).toBe(200);
+  const sent = mail['jo@farm.example'];
+  expect(sent).toMatch(/^\d{6}$/);
+  const wrong = await call('POST', '/signup', { email: 'jo@farm.example', otp: sent === '000000' ? '111111' : '000000', password: PASSWORD, business: 'Sheets Farm' }, '');
+  expect([wrong.status, (await wrong.json()).code]).toEqual([400, 'INVALID_OTP']);
+  expect((await db.execute("SELECT count(*) AS n FROM organization WHERE name = 'Sheets Farm'")).rows[0].n).toBe(0);
+  expect((await call('POST', '/signup', { email: 'jo@farm.example', otp: sent, password: PASSWORD, business: 'Sheets Farm' }, '')).status).toBe(200);
+  const jo = await signIn('jo@farm.example');
+  expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false, approval: WAITING });
+  expect((await call('POST', '/stores', { name: 'green co-op' }, jo)).status).toBe(201);
+  expect((await json('POST', '/changes', { changes: [{ id: 'p1', kind: 'add', list: 'products', name: 'Eggs' }, { id: 'c1', kind: 'adjust', storeId: green, productId: 'p1', delta: 4 }] }, jo)).results).toEqual([{ id: 'p1', ok: true }, { id: 'c1', ok: true }]);
+  expect(await json('GET', '/stores?ids=text', undefined, jo)).toEqual([{ id: green, name: 'Green Co-op', out: 0, low: 0, status: 'unsynced' }]);
+  const refused = await call('POST', '/requests', { store: 'Green Co-op' }, jo);
+  expect([refused.status, (await refused.json()).error]).toEqual([403, WAITING]);
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, jo)).status).toBe(403);
+  expect(await json('GET', '/requests', undefined, jo)).toEqual([]);
+
+  const token = await admin();
+  const farm = (await json('GET', '/orgs', undefined, token)).orgs.find((o: { name: string }) => o.name === 'Sheets Farm');
+  expect(farm).toMatchObject({ approved: false, people: [{ email: 'jo@farm.example', role: 'owner' }] });
+  expect((await call('POST', '/orgs/nobody/approve', {}, token)).status).toBe(409);
+  expect((await call('POST', `/orgs/${farm.id}/approve`, {}, token)).status).toBe(200);
+  expect((await json('GET', '/orgs', undefined, token)).orgs.find((o: { id: string }) => o.id === farm.id).approved).toBe(true);
+  expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false, approval: '' });
+  expect((await json('GET', '/stores?ids=text', undefined, jo))[0].status).toBe('synced');
+  expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, jo)).status).toBe(201);
+});
+
+test('signing up with an email that already belongs to a business makes no new business', async () => {
+  await addVendor('farm', 'farm@example.com');
+  expect((await signUp('farm@example.com', { business: 'Second Farm' })).status).toBe(200);
+  expect((await db.execute("SELECT count(*) AS n FROM organization WHERE name = 'Second Farm'")).rows[0].n).toBe(0);
+  const farm = await signIn('farm@example.com');
+  expect(await json('GET', '/me', undefined, farm)).toEqual({ admin: false, approval: '' });
+  expect((await call('POST', '/auth/sign-up/email', { email: 'x@example.com', password: PASSWORD, name: 'x' }, '')).status).not.toBe(200);
+});
+
+test('an invite link joins its business with no approval, until it expires', async () => {
+  const token = await admin();
+  await json('POST', '/orgs', { name: 'Sheets Farm' }, token);
+  const farm = (await json('GET', '/orgs', undefined, token)).orgs.find((o: { name: string }) => o.name === 'Sheets Farm');
+  const invite = await json('POST', `/orgs/${farm.id}/invite`, {}, token);
+  expect(invite.id).toMatch(/^[\w-]{20,}$/);
+  expect(await json('GET', `/invites/${invite.id}`, undefined, '')).toEqual({ business: 'Sheets Farm' });
+  expect((await call('GET', '/invites/nope', undefined, '')).status).toBe(404);
+  expect((await signUp('jo@farm.example', { invite: invite.id })).status).toBe(200);
+  expect((await signUp('sam@farm.example', { invite: invite.id })).status).toBe(200);
+  const jo = await signIn('jo@farm.example');
+  expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false, approval: '' });
+  expect((await json('GET', '/orgs', undefined, token)).orgs.find((o: { id: string }) => o.id === farm.id).people.map((p: { email: string; role: string }) => [p.email, p.role])).toEqual([
+    ['jo@farm.example', 'owner'],
+    ['sam@farm.example', 'member'],
+  ]);
+  setSystemTime(new Date(Date.now() + 8 * 86_400_000));
+  try {
+    expect((await call('GET', `/invites/${invite.id}`, undefined, '')).status).toBe(404);
+    expect((await call('POST', '/signup/code', { email: 'late@farm.example', invite: invite.id }, '')).status).toBe(404);
+    expect(mail['late@farm.example']).toBeUndefined();
+  } finally {
+    setSystemTime();
+  }
+});
+
+test('businesses from before approval are approved by the migration, and later ones are not', async () => {
+  await db.execute('ALTER TABLE organization DROP COLUMN approved_at');
+  await db.execute("INSERT INTO organization (id, name, slug, createdAt) VALUES ('farm', 'Farm', 'farm', '2026-01-01')");
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  expect((await signUp('jo@new.example', { business: 'New Co' })).status).toBe(200);
+  expect((await db.execute('SELECT id, approved_at IS NOT NULL AS approved FROM organization ORDER BY name')).rows.map((r) => [r.id === 'farm' || r.id === 'offbyone' ? r.id : 'new', r.approved])).toEqual([
+    ['farm', 1],
+    ['new', 0],
+    ['offbyone', 1],
+  ]);
 });
