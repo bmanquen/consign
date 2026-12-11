@@ -917,6 +917,52 @@ test('asking to sync puts the store on the list at once as pending; declining ke
   expect((await json('GET', '/queue', undefined, token)).filter((r: { store: string }) => r.store.toLowerCase() === 'farm stand').map((r: { status: string }) => r.status)).toEqual(['connected', 'connected']);
 });
 
+test('removing a store withdraws the business’s open request for it, so it can ask again', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  await addVendor('dairy', 'dairy@example.com');
+  await setPassword('dairy@example.com');
+  const dairy = await signIn('dairy@example.com');
+  const token = await admin();
+  const ask = (code: string) => call('POST', '/requests', { store: 'Corner Mart', ownerName: 'Dana', ownerEmail: 'dana@example.com', register: 'square' }, code);
+  expect((await ask(farm)).status).toBe(201);
+  expect((await ask(dairy)).status).toBe(201);
+  const [store] = await json('GET', '/stores?ids=text', undefined, farm);
+
+  expect((await call('DELETE', `/stores/${store.id}?ids=text`, undefined, farm)).status).toBe(200);
+  expect(await json('GET', '/requests', undefined, farm)).toEqual([]);
+  expect((await json('GET', '/queue', undefined, token)).map((r: { orgName: string }) => r.orgName)).toEqual(['dairy']);
+  expect((await json('GET', '/stores?ids=text', undefined, dairy)).map((s: { status: string }) => s.status)).toEqual(['pending']);
+
+  expect((await ask(farm)).status).toBe(201);
+  expect((await json('GET', '/stores?ids=text', undefined, farm)).map((s: { id: string; status: string }) => [s.id, s.status])).toEqual([[store.id, 'pending']]);
+});
+
+test('open requests from before stores were linked at once show up on the business’s list as pending', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
+  const farm = await signIn('farm@example.com');
+  const [{ id: org }] = (await db.execute("SELECT id FROM organization WHERE name = 'farm'")).rows;
+  await addStore('Old Mill');
+  const [{ id: mill }] = (await db.execute("SELECT id FROM stores WHERE name = 'Old Mill'")).rows;
+  await db.batch(
+    [
+      { sql: "INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, at) VALUES ('r1', ?, 'Corner Mart', 'Dana', 'd@example.com', 'square', 'requested', 1)", args: [org] },
+      { sql: "INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, at) VALUES ('r2', ?, 'corner mart', 'Dana', 'd@example.com', 'square', 'declined', 2)", args: [org] },
+      { sql: "INSERT INTO store_requests (id, org_id, store, owner_name, owner_email, register, status, store_id, at) VALUES ('r3', ?, 'Old Mill', 'Lee', 'l@example.com', 'clover', 'link_sent', ?, 3)", args: [org, mill] },
+    ],
+    'write',
+  );
+
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  await migrateAccounts(db, server.auth, server.adminEmail);
+
+  expect((await json('GET', '/stores?ids=text', undefined, farm)).map((s: { name: string; status: string }) => [s.name, s.status])).toEqual([['Corner Mart', 'pending'], ['Old Mill', 'pending']]);
+  expect((await db.execute("SELECT count(*) AS n FROM stores WHERE lower(name) = 'corner mart'")).rows[0].n).toBe(1);
+  expect((await db.execute("SELECT id, store_id IS NULL AS unset FROM store_requests ORDER BY id")).rows.map((r) => [r.id, r.unset])).toEqual([['r1', 0], ['r2', 1], ['r3', 0]]);
+});
+
 test('a synced store always suggests itself by its exact name, and joining it answers the business’s open request', async () => {
   await addVendor('farm', 'farm@example.com');
   await setPassword('farm@example.com');

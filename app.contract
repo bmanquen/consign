@@ -392,6 +392,11 @@ component App
     askFor = name
     askSync = true
     nav = go(nav, "/add")
+  action keepUnsynced
+    if dupStore == ""
+      addNew("stores")
+    else
+      closeAdd()
   action openStore(id: string)
     nav = push(top(nav).name == "add" ? back(nav) : nav, path("store", id))
   action goBack
@@ -760,7 +765,7 @@ component App
                             text "Sync with the Store"
                             text "Sales lower your counts on their own. We ask the owner to approve, once." font="-exact-footnote" color="-exact-secondary-label"
                           image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
-                        button press=addNew("stores") testId="keep-unsynced"
+                        button press=keepUnsynced testId="keep-unsynced"
                           column flex=1 min-width=0 gap=2
                             text "Keep It Unsynced"
                             text "You count stock by hand. You can sync it later." font="-exact-footnote" color="-exact-secondary-label"
@@ -769,9 +774,11 @@ component App
                       section
                         header padding-top=20
                           text "Who Should We Contact?"
-                        column gap=8 align-items="stretch"
+                        row
                           input value=askOwner input=editAskOwner maxlength=100 placeholder="Owner’s name" aria-label="Owner’s name" autocomplete="off" autocapitalize="words" testId="ask-owner" flex=1 min-width=0
+                        row
                           input type="email" value=askEmail input=editAskEmail placeholder="Owner’s email" aria-label="Owner’s email" autocapitalize="none" autocorrect="off" testId="ask-email" flex=1 min-width=0
+                        row
                           input type="tel" value=askPhone input=editAskPhone maxlength=30 placeholder="Phone" aria-label="Owner’s phone" inputmode="tel" autocomplete="off" testId="ask-phone" flex=1 min-width=0
                         row
                           text "Rings Up Sales On" flex=1
@@ -783,16 +790,17 @@ component App
                       section
                         column gap=4 align-items="stretch"
                           BrandButton(label=(pending(requested) ? "Sending…" : "Ask to Sync"), name="Ask to Sync", kind="primary", wide=true, disabled=(not askCanSend), press=sendRequest, id="send-request")
-                          BrandButton(label="Keep It Unsynced Instead", name="Keep it unsynced instead", kind="quiet", wide=false, disabled=false, press=addNew("stores"), id="keep-unsynced-instead")
+                          BrandButton(label="Keep It Unsynced Instead", name="Keep it unsynced instead", kind="quiet", wide=false, disabled=false, press=keepUnsynced, id="keep-unsynced-instead")
                         footer
                           text (requestNote) role=(requestFailed ? "alert" : "status") testId="request-note"
               else if e.name == "store"
                 column navigationKey=`${e.id}` navigationScroll=`store-page-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column"
+                  header display="flex" align-items="center" gap="4px" padding="8px 16px"
+                    button id="close" press=goBack aria-label="Back to Stores" testId="store-back"
+                      image "symbol:back"
+                    for st in stores.items.filter(x => x.id == e.params.id) key=st.id
+                      text st.name role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="break-word" white-space="normal" text-overflow="clip" line-clamp=2 testId="store-title"
                   for st in stores.items.filter(x => x.id == e.params.id) key=st.id
-                    header display="flex" align-items="center" gap="4px" padding="8px 16px"
-                      button id="close" press=goBack aria-label="Back to Stores" testId="store-back"
-                        image "symbol:back"
-                      text st.name role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="break-word" white-space="normal" text-overflow="clip" testId="store-title"
                     list id=`store-page-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box"
                       section
                         column align-items="flex-start" gap=4

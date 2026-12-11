@@ -236,7 +236,6 @@ test "add stores and products, delete a product"
   expect state nav.tabs.2.stack.length == 1
   expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
   expect state stores.items.0.status == "unsynced"
-  // The same name again, in any case, offers the store already on the list instead of adding it.
   tap "open-add"
   clock settle
   type "ask-store" "downtown"
@@ -248,6 +247,12 @@ test "add stores and products, delete a product"
   tap "ask-open-mine"
   clock settle
   expect text "store-title" == "Downtown"
+  expect text "store-status" == "Unsynced"
+  tap "sync-store"
+  clock settle
+  tap "keep-unsynced-instead"
+  clock settle
+  expect state nav.tabs.2.stack.length == 2
   expect text "store-status" == "Unsynced"
   tap "remove-store"
   clock settle

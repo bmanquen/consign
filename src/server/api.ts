@@ -706,7 +706,12 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const gone = list === 'stores' ? ' AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?2)' : '';
       await db.batch(
         [
-          ...(list === 'stores' ? [{ sql: 'DELETE FROM org_stores WHERE org_id = ?1 AND store_id = ?2', args: [org, id] }] : []),
+          ...(list === 'stores'
+            ? [
+                { sql: 'DELETE FROM org_stores WHERE org_id = ?1 AND store_id = ?2', args: [org, id] },
+                { sql: `DELETE FROM store_requests WHERE org_id = ?1 AND store_id = ?2 AND ${OPEN}`, args: [org, id] },
+              ]
+            : []),
           { sql: `DELETE FROM ${list} WHERE id = ?2${gone}`, args: [org, id] },
           // Keeps the highest number deleted, so an old build's add never takes it again.
           { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?2) ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },

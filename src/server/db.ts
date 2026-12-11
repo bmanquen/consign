@@ -80,6 +80,12 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
       'CREATE TABLE IF NOT EXISTS store_aliases (org_id TEXT NOT NULL, id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, id))',
       `CREATE TABLE IF NOT EXISTS store_requests (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, store TEXT NOT NULL, owner_name TEXT NOT NULL, owner_email TEXT NOT NULL, owner_phone TEXT NOT NULL DEFAULT '', register TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', store_id TEXT, at INTEGER NOT NULL)`,
       ...(linked.rows.length ? [] : [{ sql: 'INSERT OR IGNORE INTO org_stores SELECT ?, id FROM stores', args: [OFF_BY_ONE] }]),
+      `INSERT INTO stores (id, name) SELECT lower(hex(randomblob(16))), min(r.store) FROM store_requests r
+         WHERE r.store_id IS NULL AND r.status IN ('requested', 'link_sent') AND NOT EXISTS (SELECT 1 FROM stores s WHERE lower(s.name) = lower(r.store))
+         GROUP BY lower(r.store)`,
+      `UPDATE store_requests SET store_id = (SELECT id FROM stores s WHERE lower(s.name) = lower(store_requests.store) ORDER BY id LIMIT 1)
+         WHERE store_id IS NULL AND status IN ('requested', 'link_sent')`,
+      "INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE store_id IS NOT NULL AND status IN ('requested', 'link_sent')",
       { sql: "INSERT INTO organization (id, name, slug, createdAt) VALUES (?1, 'Off By One', 'off-by-one', ?2) ON CONFLICT DO NOTHING", args: [OFF_BY_ONE, now] },
       { sql: 'UPDATE products SET org_id = ? WHERE org_id IS NULL', args: [OFF_BY_ONE] },
       ...(adminEmail
