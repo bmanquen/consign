@@ -369,39 +369,53 @@ test('a Square account with several locations sets the linked store’s and adds
   expect((await call('POST', '/requests', { store: names[1], ownerName: 'Ann', ownerEmail: 'ann@example.com', register: 'square' }, await admin())).status).toBe(201);
 });
 
-test('two Square accounts approved at once never make two stores with one name', async () => {
+const approveAtOnce = async (stores: string[], answer: (code: string) => { merchant: string; locations: Location[] }) => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
-  await addStore('Co-op');
-  await addStore('Market');
+  for (const name of stores) await addStore(name);
   const starts = await Promise.all(
-    ['1', '2'].map(async (id) => {
-      const links: { square: string } = await json('GET', `/stores/${id}/connect`, undefined, await admin());
+    stores.map(async (_, n) => {
+      const links: { square: string } = await json('GET', `/stores/${n + 1}/connect`, undefined, await admin());
       const start = await get(links.square);
       return { state: new URL(start.headers.get('location') ?? '').searchParams.get('state'), cookie: start.headers.get('set-cookie')?.split(';')[0] ?? '' };
     }),
   );
   let arrived = 0;
-  let bothAsked = () => {};
-  const both = new Promise<void>((resolve) => (bothAsked = resolve));
+  let allAsked = () => {};
+  const all = new Promise<void>((resolve) => (allAsked = resolve));
   const realFetch = globalThis.fetch;
   globalThis.fetch = asFetch(async (url, init) => {
+    const code = new Headers(init?.headers).get('authorization')?.slice('Bearer a'.length) ?? JSON.parse(String(init?.body)).code;
     if (url.endsWith('/v2/locations')) {
-      const m = new Headers(init?.headers).get('authorization')?.slice(-1);
-      if (++arrived === 2) bothAsked();
-      await both;
-      return Response.json({ locations: [{ id: `own${m}`, name: m === '1' ? 'Co-op' : 'Market', status: 'ACTIVE' }, { id: `down${m}`, name: 'Downtown', status: 'ACTIVE' }] });
+      if (++arrived === stores.length) allAsked();
+      await all;
+      return Response.json({ locations: answer(code).locations });
     }
-    const code = JSON.parse(String(init?.body)).code;
-    return Response.json({ merchant_id: `M${code}`, access_token: `a${code}`, refresh_token: 'r', expires_at: '2027-01-02T00:00:00Z' });
+    return Response.json({ merchant_id: answer(code).merchant, access_token: `a${code}`, refresh_token: 'r', expires_at: '2027-01-02T00:00:00Z' });
   });
   try {
-    const done = await Promise.all(starts.map((s, n) => get(`/square/callback?code=${n + 1}&state=${s.state}`, s.cookie)));
-    expect(done.map((r) => r.status)).toEqual([200, 200]);
+    return (await Promise.all(starts.map((s, n) => get(`/square/callback?code=${n + 1}&state=${s.state}`, s.cookie)))).map((r) => r.status);
   } finally {
     globalThis.fetch = realFetch;
   }
-  expect((await db.execute("SELECT name, register_location_id FROM stores WHERE register_location_id LIKE 'down%' ORDER BY name")).rows.map((r) => String(r.name))).toEqual(['Downtown', 'Downtown 2']);
+};
+
+test('Square accounts approved at once never make two stores with one name, and each gets all its locations', async () => {
+  const statuses = await approveAtOnce(['Co-op', 'Market', 'Bakery', 'Deli'], (code) => ({
+    merchant: `M${code}`,
+    locations: [
+      { id: `own${code}`, name: ['Co-op', 'Market', 'Bakery', 'Deli'][Number(code) - 1], status: 'ACTIVE' },
+      { id: `down${code}`, name: 'Downtown', status: 'ACTIVE' },
+    ],
+  }));
+  expect(statuses).toEqual([200, 200, 200, 200]);
+  expect((await db.execute("SELECT name FROM stores WHERE register_location_id LIKE 'down%' ORDER BY name")).rows.map((r) => String(r.name))).toEqual(['Downtown', 'Downtown 2', 'Downtown 3', 'Downtown 4']);
+});
+
+test('one Square location approved from two stores at once goes to one of them, and the other is refused', async () => {
+  const statuses = await approveAtOnce(['Co-op', 'Market'], () => ({ merchant: 'M1', locations: [CO_OP] }));
+  expect(statuses.toSorted()).toEqual([200, 409]);
+  expect(await registers()).toEqual([[statuses[0] === 200 ? 'Co-op' : 'Market', 'square', 'M1', 'L1']]);
 });
 
 test('tokens saved before encryption are sealed once, and their stores learn their register', async () => {
