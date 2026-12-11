@@ -208,12 +208,11 @@ async function square(req: Request, path: string, db: Client, signing: string): 
           const match = unsynced.findIndex((s) => sameName(s.name, l.name));
           if (match >= 0) return { location: l.id, store: unsynced.splice(match, 1)[0].id, name: '' };
           const base = l.name.trim();
-          let name = base.slice(0, MAX_NAME);
-          for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base.slice(0, MAX_NAME - ` ${n}`.length)} ${n}`;
+          let name = base.slice(0, MAX_NAME).trim();
+          for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base.slice(0, MAX_NAME - ` ${n}`.length).trim()} ${n}`;
           taken.add(name.toLowerCase());
           return { location: l.id, store: crypto.randomUUID(), name };
         });
-      // Approving again replaces the tokens.
       await tx.batch([
         {
           sql: `INSERT INTO square_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)

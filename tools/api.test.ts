@@ -367,6 +367,8 @@ test('a Square account with several locations sets the linked store’s and adds
   const names = (await db.execute("SELECT name FROM stores WHERE register_location_id IN ('L5', 'L6') ORDER BY register_location_id")).rows.map((r) => String(r.name));
   expect(names).toEqual([long, `${'L'.repeat(98)} 2`]);
   expect((await call('POST', '/requests', { store: names[1], ownerName: 'Ann', ownerEmail: 'ann@example.com', register: 'square' }, await admin())).status).toBe(201);
+  expect(await approve([downtown, CO_OP, airport, otherCoOp, { id: 'L7', name: `${'A'.repeat(99)} B`, status: 'ACTIVE' }])).toBe(200);
+  expect((await db.execute("SELECT name FROM stores WHERE register_location_id = 'L7'")).rows[0].name).toBe('A'.repeat(99));
 });
 
 const approveAtOnce = async (stores: string[], answer: (code: string) => { merchant: string; locations: Location[] }) => {
