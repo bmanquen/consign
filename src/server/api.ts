@@ -193,7 +193,7 @@ async function square(req: Request, path: string, db: Client, signing: string): 
     const tx = await db.transaction('write');
     try {
       const placed = new Map(
-        (await tx.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ?", args: [merchant] })).rows.map((r) => [String(r.location), String(r.id)]),
+        (await tx.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ? AND register_location_id IS NOT NULL", args: [merchant] })).rows.map((r) => [String(r.location), String(r.id)]),
       );
       const stores = (await tx.execute('SELECT id, name, register FROM stores')).rows.map((r) => ({ id: String(r.id), name: String(r.name), register: r.register }));
       const target = stores.find((s) => s.id === store);
@@ -243,6 +243,10 @@ async function square(req: Request, path: string, db: Client, signing: string): 
           { sql: 'DELETE FROM stock WHERE store_id = ?', args: [id] },
           { sql: 'DELETE FROM store_aliases WHERE store_id = ?', args: [id] },
           { sql: 'DELETE FROM stores WHERE id = ?', args: [id] },
+          {
+            sql: "INSERT INTO retired SELECT 'stores', CAST(?1 AS INTEGER) WHERE ?1 NOT GLOB '*[^0-9]*' ON CONFLICT DO UPDATE SET n = max(n, excluded.n)",
+            args: [id],
+          },
         ]),
         { sql: "UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3", args: [own.id, merchant, store] },
         ...added.map((a) => ({

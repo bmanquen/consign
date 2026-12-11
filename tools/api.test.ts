@@ -448,6 +448,41 @@ test('a store whose location another approval filed under a new store claims it 
   expect(await registers()).toEqual([['Airport', 'square', 'M1', 'L2'], ['Co-op', 'square', 'M1', 'L1']]);
 });
 
+test('a store that knew only its Square merchant claims its location back, and a numbered store it replaces stays retired', async () => {
+  Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const coOp = await connectLinks();
+  await addStore('Terminal');
+  await addStore('Airport');
+  const link = async (id: string) => ((await json('GET', `/stores/${id}/connect`, undefined, await admin())) satisfies { square: string }).square;
+  const approve = async (square: string, locations: Location[]) => {
+    const start = await get(square);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = squareAnswers(locations);
+    try {
+      return (await get(`/square/callback?code=c&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  await db.execute("UPDATE stores SET register = 'square', register_merchant_id = 'M1' WHERE id = '1'");
+  const terminal = { id: 'L2', name: 'Terminal', status: 'ACTIVE' };
+  expect(await approve(await link('2'), [CO_OP, terminal])).toBe(200);
+  expect(await registers()).toEqual([['Co-op', 'square', 'M1', null], ['Co-op 2', 'square', 'M1', 'L1'], ['Terminal', 'square', 'M1', 'L2']]);
+  expect(await approve(coOp.square, [CO_OP, terminal])).toBe(200);
+  expect(await registers()).toEqual([['Co-op', 'square', 'M1', 'L1'], ['Terminal', 'square', 'M1', 'L2']]);
+
+  const airport = { id: 'L3', name: 'Airport', status: 'ACTIVE' };
+  expect(await approve(await link('3'), [airport])).toBe(200);
+  expect((await call('DELETE', '/stores/3', undefined, await admin())).status).toBe(200);
+  await db.execute("UPDATE stores SET register_location_id = NULL WHERE id = '2'");
+  expect(await approve(await link('2'), [airport])).toBe(200);
+  expect(await registers()).toEqual([['Co-op', 'square', 'M1', 'L1'], ['Terminal', 'square', 'M1', 'L3']]);
+  expect((await addStore('Unrelated')).status).toBe(201);
+  expect((await db.execute("SELECT id FROM stores WHERE name = 'Unrelated'")).rows[0].id).toBe('4');
+});
+
 test('a location filed under a store a business already uses stays there', async () => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
