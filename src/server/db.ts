@@ -2,6 +2,7 @@
 import { createClient, type InArgs } from "@libsql/client/web";
 import { getMigrations } from 'better-auth/db/migration';
 import type { Auth } from './auth';
+import { sealTokens, tokenKey } from './tokens';
 import { SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type DatabaseConnection, type Dialect, type Driver } from 'kysely';
 
 let client: ReturnType<typeof createClient> | undefined;
@@ -26,11 +27,9 @@ const TABLES: Record<string, string> = {
   // The highest number each list has deleted, so an old build's add (numbered) never reuses it.
   retired: 'list TEXT PRIMARY KEY, n INTEGER NOT NULL',
   // One row per approved Square account.
-  // shortcut: tokens are unencrypted; encrypt them before more stores connect.
   square_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at TEXT NOT NULL, connected_at INTEGER NOT NULL, store_id TEXT',
   // One row per approved Clover merchant. `expires_at` is the access token's, in Unix seconds; 0 for a token the
   // merchant made in their own dashboard (no refresh token), which doesn't expire.
-  // shortcut: tokens are unencrypted; encrypt them before more stores connect.
   clover_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at INTEGER NOT NULL, connected_at INTEGER NOT NULL, store_id TEXT',
 };
 export const SCHEMA = Object.entries(TABLES).map(([t, cols]) => `CREATE TABLE IF NOT EXISTS ${t} (${cols})`);
@@ -65,6 +64,7 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
   await (await getMigrations(auth.options)).runMigrations();
   const has = await db.execute("SELECT 1 FROM pragma_table_info('products') WHERE name = 'org_id'");
   const linked = await db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'org_stores'");
+  const placed = await db.execute("SELECT 1 FROM pragma_table_info('stores') WHERE name = 'register'");
   const unplaced = [];
   for (const t of ['square_connections', 'clover_connections']) {
     if (!(await db.execute(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'store_id'`)).rows.length) unplaced.push(`ALTER TABLE ${t} ADD COLUMN store_id TEXT`);
@@ -76,6 +76,17 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
     [
       ...(has.rows.length ? [] : ['ALTER TABLE products ADD COLUMN org_id TEXT']),
       ...unplaced,
+      ...(placed.rows.length
+        ? []
+        : [
+            'ALTER TABLE stores ADD COLUMN register TEXT',
+            'ALTER TABLE stores ADD COLUMN register_merchant_id TEXT',
+            'ALTER TABLE stores ADD COLUMN register_location_id TEXT',
+            ...['square', 'clover'].map(
+              (r) => `UPDATE stores SET register = '${r}', register_merchant_id = (SELECT merchant_id FROM ${r}_connections c WHERE c.store_id = stores.id ORDER BY connected_at DESC LIMIT 1)
+                        WHERE register IS NULL AND EXISTS (SELECT 1 FROM ${r}_connections c WHERE c.store_id = stores.id)`,
+            ),
+          ]),
       'CREATE TABLE IF NOT EXISTS org_stores (org_id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, store_id))',
       'CREATE TABLE IF NOT EXISTS store_aliases (org_id TEXT NOT NULL, id TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (org_id, id))',
       `CREATE TABLE IF NOT EXISTS store_requests (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, store TEXT NOT NULL, owner_name TEXT NOT NULL, owner_email TEXT NOT NULL, owner_phone TEXT NOT NULL DEFAULT '', register TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', store_id TEXT, at INTEGER NOT NULL)`,
@@ -147,11 +158,19 @@ export const dialect = (client: Pick<Client, 'execute' | 'transaction'>): Dialec
 });
 
 let schema: Promise<unknown> | undefined;
+let sealed: Promise<void> | undefined;
 // Create tables once per server instance; a failed attempt is retried on the next request.
-export const ready = (auth: Auth, adminEmail?: string) =>
-  (schema ??= migrate(db())
+export const ready = async (auth: Auth, adminEmail?: string) => {
+  await (schema ??= migrate(db())
     .then(() => migrateAccounts(db(), auth, adminEmail))
     .catch((e) => {
       schema = undefined;
       throw e;
     }));
+  const key = tokenKey();
+  if (key)
+    await (sealed ??= sealTokens(db(), key).catch((e) => {
+      sealed = undefined;
+      console.error('Sealing Square and Clover tokens failed', e);
+    }));
+};

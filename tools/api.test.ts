@@ -5,6 +5,10 @@ import { beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { handle, type Server } from '../src/server/api.ts';
 import { makeAuth } from '../src/server/auth.ts';
 import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
+import { seal, sealTokens, unseal } from '../src/server/tokens.ts';
+
+const TOKEN_KEY = Buffer.alloc(32, 7).toString('base64');
+process.env.TOKEN_KEY = TOKEN_KEY;
 
 let db: ReturnType<typeof createClient>;
 let server: Server;
@@ -240,6 +244,35 @@ test('bad input is refused', async () => {
   expect((await call('GET', '/nowhere')).status).toBe(404);
 });
 
+const tokens = async (table: string) =>
+  Promise.all(
+    (await db.execute(`SELECT merchant_id, access_token, refresh_token, store_id FROM ${table} ORDER BY merchant_id`)).rows.map(async (r) => {
+      expect([String(r.access_token).slice(0, 3), String(r.refresh_token).slice(0, 3)]).toEqual(['v1.', 'v1.']);
+      return [r.merchant_id, await unseal(TOKEN_KEY, String(r.access_token)), await unseal(TOKEN_KEY, String(r.refresh_token)), r.store_id];
+    }),
+  );
+const registers = async () =>
+  (await db.execute('SELECT name, register, register_merchant_id, register_location_id FROM stores WHERE register IS NOT NULL ORDER BY name')).rows.map((r) => Array.from(r));
+type Location = { id: string; name: string; status: string };
+const squareAnswers = (locations: Location[], sent: unknown[] = []) =>
+  asFetch(async (url, init) => {
+    if (url.endsWith('/v2/locations')) {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer a1');
+      return Response.json({ locations });
+    }
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ merchant_id: 'M1', access_token: 'a1', refresh_token: 'r1', expires_at: '2027-01-02T00:00:00Z' });
+  });
+const CO_OP: Location = { id: 'L1', name: 'Co-op', status: 'ACTIVE' };
+const syncedBySquare = (store: string) =>
+  db.batch(
+    [
+      { sql: "INSERT INTO square_connections VALUES ('m1', 'a', 'r', '2030-01-01', 0, ?)", args: [store] },
+      { sql: "UPDATE stores SET register = 'square', register_merchant_id = 'm1' WHERE id = ?", args: [store] },
+    ],
+    'write',
+  );
+
 const connectLinks = async () => {
   await addStore('Co-op');
   expect((await call('GET', '/stores/1/connect')).status).toBe(403);
@@ -269,10 +302,7 @@ test('a store owner approves read-only Square access, and only their own browser
 
   const sent: unknown[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = asFetch(async (_url, init) => {
-    sent.push(JSON.parse(String(init?.body)));
-    return Response.json({ merchant_id: 'M1', access_token: 'a1', refresh_token: 'r1', expires_at: '2027-01-02T00:00:00Z' });
-  });
+  globalThis.fetch = squareAnswers([CO_OP], sent);
   try {
     // No cookie, a wrong state, or a decline never reaches Square.
     expect((await get(`/square/callback?code=c&state=${state}`)).status).toBe(400);
@@ -290,8 +320,70 @@ test('a store owner approves read-only Square access, and only their own browser
   } finally {
     globalThis.fetch = realFetch;
   }
-  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, store_id FROM square_connections')).rows.map((r) => Array.from(r));
-  expect(rows).toEqual([['M1', 'a1', 'r1', '1']]);
+  expect(await tokens('square_connections')).toEqual([['M1', 'a1', 'r1', '1']]);
+  expect(await registers()).toEqual([['Co-op', 'square', 'M1', 'L1']]);
+});
+
+test('a Square account with several locations sets the linked store’s and adds one store for each other, once', async () => {
+  Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const links = await connectLinks();
+  await addStore('Airport');
+  const approve = async (locations: Location[]) => {
+    const start = await get(links.square);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = squareAnswers(locations);
+    try {
+      return (await get(`/square/callback?code=c&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const downtown = { id: 'L0', name: 'Downtown', status: 'ACTIVE' };
+  const airport = { id: 'L2', name: 'airport', status: 'ACTIVE' };
+  const closed = { id: 'L3', name: 'Closed', status: 'INACTIVE' };
+  expect(await approve([downtown, CO_OP, airport, closed])).toBe(200);
+  const expected = [
+    ['Airport', 'square', 'M1', 'L2'],
+    ['Co-op', 'square', 'M1', 'L1'],
+    ['Downtown', 'square', 'M1', 'L0'],
+  ];
+  expect(await registers()).toEqual(expected);
+  expect(await approve([downtown, CO_OP, airport, closed])).toBe(200);
+  expect(await approve([airport, downtown, CO_OP])).toBe(200);
+  expect(await registers()).toEqual(expected);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(3);
+  expect((await db.execute("SELECT count(*) AS n FROM org_stores WHERE store_id IN (SELECT id FROM stores WHERE name = 'Downtown')")).rows[0].n).toBe(0);
+  expect(await approve([])).toBe(200);
+  expect((await db.execute('SELECT count(*) AS n FROM stores')).rows[0].n).toBe(3);
+});
+
+test('tokens saved before encryption are sealed once, and their stores learn their register', async () => {
+  await addStore('Co-op');
+  await addStore('Airport');
+  await db.batch(
+    [
+      "INSERT INTO square_connections VALUES ('M1', 'a1', 'r1', '2027-01-02T00:00:00Z', 0, '1')",
+      "INSERT INTO clover_connections VALUES ('M2', 'a2', '', 0, 0, '2')",
+      'ALTER TABLE stores DROP COLUMN register',
+      'ALTER TABLE stores DROP COLUMN register_merchant_id',
+      'ALTER TABLE stores DROP COLUMN register_location_id',
+    ],
+    'write',
+  );
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  await sealTokens(db, TOKEN_KEY);
+  const once = (await db.execute('SELECT access_token FROM clover_connections')).rows[0].access_token;
+  await sealTokens(db, TOKEN_KEY);
+  expect((await db.execute('SELECT access_token FROM clover_connections')).rows[0].access_token).toBe(once);
+  expect(await tokens('square_connections')).toEqual([['M1', 'a1', 'r1', '1']]);
+  expect(await tokens('clover_connections')).toEqual([['M2', 'a2', '', '2']]);
+  expect(await registers()).toEqual([
+    ['Airport', 'clover', 'M2', null],
+    ['Co-op', 'square', 'M1', null],
+  ]);
+  expect((await json('GET', '/stores?ids=text')).map((s: { status: string }) => s.status)).toEqual(['synced', 'synced']);
 });
 
 test('an approve link works only as signed, until it expires, and while its store exists', async () => {
@@ -377,13 +469,13 @@ test('a store owner approves read-only Clover access, and only their own browser
   } finally {
     globalThis.fetch = realFetch;
   }
-  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, expires_at, store_id FROM clover_connections')).rows.map((r) => Array.from(r));
-  expect(rows).toEqual([['M1', 'a1', 'r1', 1_900_000_000, '1']]);
+  expect(await tokens('clover_connections')).toEqual([['M1', 'a1', 'r1', '1']]);
+  expect(await registers()).toEqual([['Co-op', 'clover', 'M1', null]]);
 });
 
 test('a Clover store reads as its categories, items and paid sales, refreshing an expired token first', async () => {
   Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: 'sandbox' });
-  await db.execute(`INSERT INTO clover_connections VALUES ('M1', 'old', 'r1', 1000, 0, 's1')`);
+  await db.execute({ sql: "INSERT INTO clover_connections VALUES ('M1', ?, ?, 1000, 0, 's1')", args: [await seal(TOKEN_KEY, 'old'), await seal(TOKEN_KEY, 'r1')] });
   const auth: string[] = [];
   const realFetch = globalThis.fetch;
   // Like Clover's sandbox: a second request while one is in flight, and the first categories read, get 429.
@@ -439,8 +531,7 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
     { orderId: 'O1', at: 5, itemId: 'X', name: 'Decaf', qty: 1, cents: 1299 },
     { orderId: 'O1', at: 5, itemId: '', name: 'Bulk', qty: 2.5, cents: 2000 },
   ]);
-  const saved = (await db.execute('SELECT access_token, refresh_token, store_id FROM clover_connections')).rows.map((r) => Array.from(r));
-  expect(saved).toEqual([['new', 'r2', 's1']]);
+  expect(await tokens('clover_connections')).toEqual([['M1', 'new', 'r2', 's1']]);
 });
 
 // Adds a business with one person in it, as the admin screen (#22) will.
@@ -847,7 +938,7 @@ test('a business asking for a store whose register is connected gets it at once,
   expect(await names('green', cafe)).toEqual([{ name: 'Green Co-op', connected: false }]);
   expect((await call('POST', '/requests', { store: 'green co-op', register: 'unsure' }, cafe)).status).toBe(400);
   const [store] = (await db.execute('SELECT id FROM stores')).rows;
-  await db.execute({ sql: "INSERT INTO square_connections VALUES ('m1', 'a', 'r', '2030-01-01', 0, ?)", args: [String(store.id)] });
+  await syncedBySquare(String(store.id));
   await call('POST', `/queue/${ask.id}`, { status: 'connected' }, token);
   expect(await names('green', farm)).toEqual([{ name: 'Green Co-op', connected: true }]);
   expect(await names('green', cafe)).toEqual([{ name: 'Green Co-op', connected: true }]);
@@ -907,7 +998,7 @@ test('asking to sync puts the store on the list at once as pending; declining ke
   const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
   const cookie = start.headers.get('set-cookie')?.split(';')[0] ?? '';
   const realFetch = globalThis.fetch;
-  globalThis.fetch = asFetch(async () => Response.json({ merchant_id: 'M1', access_token: 'a1', refresh_token: 'r1', expires_at: '2027-01-02T00:00:00Z' }));
+  globalThis.fetch = squareAnswers([{ id: 'L1', name: 'Farm Stand', status: 'ACTIVE' }]);
   try {
     expect((await get(`/square/callback?code=c&state=${state}`, cookie)).status).toBe(200);
   } finally {
@@ -971,7 +1062,7 @@ test('a synced store always suggests itself by its exact name, and joining it an
   for (const name of ['A Market', 'B Market', 'C Market', 'D Market', 'E Market', 'Market']) await addStore(name);
   const market = String((await db.execute("SELECT id FROM stores WHERE name = 'Market'")).rows[0].id);
   expect((await call('POST', '/requests', { store: 'market', ownerName: 'Pat', ownerEmail: 'pat@market.example', register: 'square' }, farm)).status).toBe(201);
-  await db.execute({ sql: "INSERT INTO square_connections VALUES ('m1', 'a', 'r', '2030-01-01', 0, ?)", args: [market] });
+  await syncedBySquare(market);
   const hits = await json('GET', '/request-names?q=Market', undefined, farm);
   expect(hits).toHaveLength(5);
   expect(hits[0]).toEqual({ name: 'Market', connected: true });
@@ -992,7 +1083,7 @@ const signUp = async (email: string, details: { business: string } | { invite: s
 test('a business signs up with an emailed code and syncs stores straight away', async () => {
   await addStore('Green Co-op');
   const green = String((await db.execute("SELECT id FROM stores WHERE name = 'Green Co-op'")).rows[0].id);
-  await db.execute({ sql: "INSERT INTO square_connections VALUES ('m1', 'a', 'r', '2030-01-01', 0, ?)", args: [green] });
+  await syncedBySquare(green);
   expect((await call('POST', '/signup/code', { email: 'not an email', business: 'Sheets Farm' }, '')).status).toBe(400);
   expect((await call('POST', '/signup/code', { email: 'jo@farm.example', business: ' ' }, '')).status).toBe(400);
   expect((await call('POST', '/signup/code', { email: 'jo@farm.example', business: 'off by one' }, '')).status).toBe(409);
