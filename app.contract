@@ -786,13 +786,11 @@ component App
                             for r in ["unsure", "square", "clover", "lightspeed", "other"] key=r
                               option (r == "unsure" ? "Not sure" : r == "other" ? "Something else" : registerLabel(r)) value=r
                         footer
-                          text "An email or a phone number is enough."
+                          text (requestNote) role=(requestFailed ? "alert" : "status") testId="request-note"
                       section
                         column gap=4 align-items="stretch"
                           BrandButton(label=(pending(requested) ? "Sending…" : "Ask to Sync"), name="Ask to Sync", kind="primary", wide=true, disabled=(not askCanSend), press=sendRequest, id="send-request")
                           BrandButton(label="Keep It Unsynced Instead", name="Keep it unsynced instead", kind="quiet", wide=false, disabled=false, press=keepUnsynced, id="keep-unsynced-instead")
-                        footer
-                          text (requestNote) role=(requestFailed ? "alert" : "status") testId="request-note"
               else if e.name == "store"
                 column navigationKey=`${e.id}` navigationScroll=`store-page-${e.id}` position="absolute" inset=0 display="flex" flex-direction="column"
                   header display="flex" align-items="center" gap="4px" padding="8px 16px"
