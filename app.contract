@@ -799,11 +799,13 @@ component App
                     button id="close" press=goBack aria-label="Back to Stores" testId="store-back"
                       image "symbol:back"
                     for st in stores.items.filter(x => x.id == e.params.id) key=st.id
-                      text st.name role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="break-word" white-space="normal" text-overflow="clip" line-clamp=2 testId="store-title"
+                      text st.name role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="break-word" white-space="normal" text-overflow="clip" testId="store-title"
                   for st in stores.items.filter(x => x.id == e.params.id) key=st.id
                     list id=`store-page-${e.id}` appearance="auto" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box"
                       section
                         column align-items="flex-start" gap=4
+                          if not host.web
+                            text st.name font="-exact-headline" overflow-wrap="break-word" testId="store-name"
                           column testId="store-status"
                             Level(label=storeLabel(st.status), tone=storeTone(st.status))
                           if st.status == "pending"
