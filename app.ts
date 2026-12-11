@@ -5,7 +5,7 @@ import { writeText } from '@exact/clipboard';
 // The server's address, fixed at build: API_BASE_URL for a deploy (Expo Hosting's /api, see
 // scripts/build-web.sh), else the local server.ts, which listens on it.
 export const API = import.meta.env.API_BASE_URL ?? 'http://127.0.0.1:8787';
-const SITE = API.replace(/\/api$/, '');
+const SITE = API.endsWith('/api') ? API.slice(0, -'/api'.length) : 'http://127.0.0.1:8765';
 // Changes wait in this on-device database until the server takes them.
 const OUTBOX = 'app:/data/outbox.db';
 export const grants = `net.fetch ${API}\nsqlite.open ${OUTBOX}\ndevice.background-sync`;

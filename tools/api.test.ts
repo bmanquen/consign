@@ -1114,3 +1114,23 @@ test('an invite stays usable when adding the person to its business fails', asyn
   expect((await call('POST', '/signup', { email: 'jo@farm.example', otp: mail['jo@farm.example'], password: PASSWORD, invite: invite.id }, '')).status).toBe(200);
   expect(await json('GET', '/me', undefined, await signIn('jo@farm.example'))).toEqual({ admin: false });
 });
+
+test('someone added to a business while finishing a sign-up gets no empty business, and the name stays free', async () => {
+  const token = await admin();
+  expect((await call('POST', '/signup/code', { email: 'jo@farm.example', business: 'Race Farm' }, '')).status).toBe(200);
+  const batch = db.batch.bind(db);
+  let raced = false;
+  db.batch = async (...args: Parameters<typeof batch>) => {
+    if (!raced) {
+      raced = true;
+      expect((await call('POST', '/orgs/offbyone/people', { email: 'jo@farm.example', role: 'member' }, token)).status).toBe(200);
+    }
+    return batch(...args);
+  };
+  const finished = await call('POST', '/signup', { email: 'jo@farm.example', otp: mail['jo@farm.example'], password: PASSWORD, business: 'Race Farm' }, '');
+  db.batch = batch;
+  expect([finished.status, (await finished.json()).error]).toEqual([409, 'jo@farm.example already has an account with Off By One. Sign in instead.']);
+  expect((await db.execute("SELECT count(*) AS n FROM organization WHERE name = 'Race Farm'")).rows[0].n).toBe(0);
+  await db.execute('DELETE FROM rate_limit');
+  expect((await signUp('sam@farm.example', { business: 'Race Farm' })).status).toBe(200);
+});

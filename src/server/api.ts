@@ -499,11 +499,15 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
   const checked = await auth('check-verification-otp', { email, type: 'forget-password', otp });
   if (!checked.ok) return checked;
   const org = invite?.org ?? crypto.randomUUID();
-  const elsewhere = await db.execute({
-    sql: 'SELECT o.name FROM member m JOIN user u ON u.id = m.userId JOIN organization o ON o.id = m.organizationId WHERE u.email = ? AND m.organizationId != ? LIMIT 1',
-    args: [email, org],
-  });
-  if (elsewhere.rows.length) return send({ error: `${email} already has an account with ${String(elsewhere.rows[0].name)}. Sign in instead.` }, 409);
+  const elsewhere = async () => {
+    const rs = await db.execute({
+      sql: 'SELECT o.name FROM member m JOIN user u ON u.id = m.userId JOIN organization o ON o.id = m.organizationId WHERE u.email = ? AND m.organizationId != ? LIMIT 1',
+      args: [email, org],
+    });
+    return rs.rows.length ? send({ error: `${email} already has an account with ${String(rs.rows[0].name)}. Sign in instead.` }, 409) : undefined;
+  };
+  const taken = await elsewhere();
+  if (taken) return taken;
   if (invite) {
     const claimed = await db.execute({
       sql: "UPDATE invitation SET status = 'accepted', email = ?2 WHERE id = ?1 AND email = '' AND status = 'pending' AND expiresAt > ?3",
@@ -526,8 +530,9 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
         : [
             {
               sql: `INSERT INTO organization (id, name, slug, createdAt) SELECT ?1, ?2, ?1, ?3
-                    WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2))`,
-              args: [org, business, now],
+                    WHERE NOT EXISTS (SELECT 1 FROM organization WHERE lower(name) = lower(?2))
+                      AND NOT EXISTS (SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?4)`,
+              args: [org, business, now, email],
             },
           ]),
       {
@@ -542,7 +547,8 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
   const member = added ? await db.execute({ sql: 'SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ? AND m.organizationId = ?', args: [email, org] }) : undefined;
   if (member?.rows.length) return send({ ok: true });
   await release();
-  return added ? send({ error: `${business} is already in Consign. Ask its owner for an invite link.` }, 409) : send({ error: 'The server had a problem. Try again.' }, 500);
+  if (!added) return send({ error: 'The server had a problem. Try again.' }, 500);
+  return (await elsewhere()) ?? send({ error: `${business} is already in Consign. Ask its owner for an invite link.` }, 409);
 }
 
 export type Server = {
