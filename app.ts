@@ -373,7 +373,7 @@ const sources: Sources = {
     return { query, names: body.map((h) => ({ name: String(field(h, 'name') ?? ''), connected: field(h, 'connected') === true })) };
   },
   loadMatches: async ([code, store]) => {
-    const none = { store, state: '', items: [], asked: { name: '', status: '' } };
+    const none = { store, state: '', items: [], asked: { name: '', status: '' }, counts: [] };
     if (code === '' || store === '') return none;
     const res = await request(code, `/stores/${encodeURIComponent(store)}/matches`);
     if (res.status === 401 || res.status === 409) return none;
@@ -382,6 +382,7 @@ const sources: Sources = {
     const text = (v: unknown, key: string) => String(field(v, key) ?? '');
     const items = field(body, 'items');
     const asked = field(body, 'asked');
+    const counts = field(body, 'counts');
     return {
       store,
       state: text(body, 'state'),
@@ -393,6 +394,7 @@ const sources: Sources = {
         count: Number(field(i, 'count') ?? 0),
       })),
       asked: { name: text(asked, 'name'), status: text(asked, 'status') },
+      counts: (Array.isArray(counts) ? counts : []).map((c) => ({ key: text(c, 'productId'), value: text(c, 'count') })),
     };
   },
   loadNames: async ([code]) => {

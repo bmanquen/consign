@@ -941,6 +941,10 @@ test "a synced store's products are checked off and added with what's on the she
   expect disabled "match-add"
   tap "match-tick-I2"
   expect text "match-add" == "Add 1 Product"
+  type "match-count-I2" "5"
+  type "match-product-I2" ""
+  expect state matchCounts.0.key == "test-market/I2"
+  expect state matchCounts.0.value == "0"
   tap "match-add"
   clock data
   clock settle
