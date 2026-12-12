@@ -1461,8 +1461,8 @@ test('a business that signed up sees no matches until the admin checks its name 
     expect((await call('GET', '/names', undefined, token)).status).toBe(403);
     const waiting = await json('GET', '/names', undefined, await admin());
     expect(waiting.map((w: { kind: string; business: string }) => [w.kind, w.business])).toEqual([['check', 'Sunrise Farm']]);
-    expect((await call('POST', `/names/${waiting[0].id}`, { approve: true }, token)).status).toBe(403);
-    expect((await call('POST', `/names/${waiting[0].id}`, { approve: true }, await admin())).status).toBe(200);
+    expect((await call('POST', `/names/${encodeURIComponent(waiting[0].id)}`, { approve: true }, token)).status).toBe(403);
+    expect((await call('POST', `/names/${encodeURIComponent(waiting[0].id)}`, { approve: true }, await admin())).status).toBe(200);
     expect(await matchIds(token)).toEqual(['I1']);
     expect(await json('GET', '/names', undefined, await admin())).toEqual([]);
   } finally {
@@ -1480,13 +1480,18 @@ test('confirming matches adds or links products and sets their counts, once per 
     { id: 'I3', name: 'Bread', categories: ['Other Co'] },
   ]);
   try {
+    await call('POST', '/products', { name: 'honey' }, farm);
+    const honey = String((await db.execute("SELECT id FROM products WHERE name = 'honey'")).rows[0].id);
+    await call('POST', '/set', { storeId: '1', productId: honey, count: 6 }, farm);
+    const before = (await json('GET', '/stores/1/matches', undefined, farm)).items;
+    expect(before.map((i: { id: string; productId: string; count: number }) => [i.id, i.productId, i.count])).toEqual([['I1', '', 0], ['I2', honey, 6]]);
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I3', productId: '', count: 1 }] }, farm)).status).toBe(400);
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: 'nope', count: 1 }] }, farm)).status).toBe(409);
     const confirm = { items: [{ itemId: 'I1', productId: eggs, count: 4 }, { itemId: 'I2', productId: '', count: 2 }] };
     expect((await call('POST', '/stores/1/matches', confirm, farm)).status).toBe(200);
     expect((await call('POST', '/stores/1/matches', confirm, farm)).status).toBe(400);
     const stock = await json('GET', '/stores/1/stock?ids=text', undefined, farm);
-    expect(stock.map((l: { name: string; count: number }) => [l.name, l.count])).toEqual([['Free-range eggs', 4], ['Honey', 2]]);
+    expect(stock.map((l: { name: string; count: number }) => [l.name, l.count])).toEqual([['Free-range eggs', 4], ['honey', 2]]);
     const items = (await json('GET', '/stores/1/matches', undefined, farm)).items;
     expect(items.map((i: { id: string; confirmed: boolean }) => [i.id, i.confirmed])).toEqual([['I1', true], ['I2', true]]);
   } finally {
@@ -1505,7 +1510,7 @@ test('a vendor not found at a store names itself there, and matches once the adm
     expect(await matchIds(farm)).toEqual([]);
     const [ask] = await json('GET', '/names', undefined, await admin());
     expect([ask.kind, ask.business, ask.store, ask.name]).toEqual(['name', 'Sunrise Farm', 'Co-op', 'Sunrise Farms - Ann']);
-    expect((await call('POST', `/names/${ask.id}`, { approve: true }, await admin())).status).toBe(200);
+    expect((await call('POST', `/names/${encodeURIComponent(ask.id)}`, { approve: true }, await admin())).status).toBe(200);
     expect(await matchIds(farm)).toEqual(['I1']);
   } finally {
     restore();

@@ -148,6 +148,34 @@ shape Reply
   ok: bool
   error: string
 
+shape MatchItem
+  id: string
+  name: string
+  confirmed: bool
+  productId: string
+  count: number
+
+shape Asked
+  name: string
+  status: string
+
+shape Matches
+  store: string
+  state: string
+  items: MatchItem[]
+  asked: Asked
+
+shape Choice
+  key: string
+  value: string
+
+shape NameItem
+  id: string
+  kind: string
+  business: string
+  store: string
+  name: string
+
 // A sign-in: the session token the app then sends as the team code was.
 shape Session
   ok: bool
@@ -164,6 +192,8 @@ fn storeLabel(s: string): string = s == "synced" ? "Synced" : s == "pending" ? "
 fn storeTone(s: string): string = s == "synced" ? "ok" : s == "pending" ? "low" : "idle"
 fn lastStatus(qs: StoreRequest[], store: string): string = match first(qs.filter(q => q.storeId == store)) { case some(q) => q.status, case none => "" }
 fn lastReason(qs: StoreRequest[], store: string): string = match first(qs.filter(q => q.storeId == store)) { case some(q) => q.reason, case none => "" }
+fn chosen(cs: Choice[], key: string, fallback: string): string = match first(cs.filter(c => c.key == key)) { case some(c) => c.value, case none => fallback }
+fn choose(cs: Choice[], key: string, value: string): Choice[] = cs.filter(c => c.key != key).concat([Choice(key=key, value=value)])
 fn isOpen(s: string): bool = s == "requested" or s == "link_sent"
 fn statusLabel(s: string): string = s == "link_sent" ? "Link sent" : s == "connected" ? "Synced" : s == "manual" ? "Counted by hand" : s == "declined" ? "Declined" : "Requested"
 // At or below this count a product needs restocking.
@@ -231,6 +261,10 @@ component App
   state undoName = ""
   state undoBefore = 0
   state undoCount = 0
+  state matchProducts: Choice[] = []
+  state matchCounts: Choice[] = []
+  state matchSkipped: Choice[] = []
+  state theirName = ""
   resource media = exactViewport() as shape Media
   resource host = whichHost() as shape Host else empty()
   resource role = loadRole(code) as shape Role else empty()
@@ -245,6 +279,15 @@ component App
   mutation requested as shape Reply refreshes myRequests, queue, stores then afterRequest
   mutation answered as shape Reply refreshes queue, orgList, stores
   mutation copied as shape Reply
+  derive storeId = top(nav).name == "store" ? top(nav).params.id : ""
+  resource matches = loadMatches(code, storeId) when storeId != "" as shape Matches else empty()
+  resource nameQueue = loadNames(code) when role.admin and nav.tab == "account" as shape NameItem[] else empty()
+  mutation confirmed as shape Reply refreshes matches, stock, stores, products then afterConfirm
+  mutation nameAsked as shape Reply refreshes matches
+  mutation nameAnswered as shape Reply refreshes nameQueue
+  derive openMatches = matches.store == storeId ? matches.items.filter(i => not i.confirmed) : []
+  derive doneMatches = matches.store == storeId ? matches.items.filter(i => i.confirmed) : []
+  derive ticked = openMatches.filter(i => chosen(matchSkipped, i.id, "") != "skip")
   resource page = exactPage() as shape Page
   derive android = page.platform == "android"
   resource stores = loadStores(code) as shape Names else empty()
@@ -347,6 +390,8 @@ component App
     refresh stores
     refresh products
     refresh stock
+    refresh matches
+    refresh nameQueue
   action sendWaiting
     send synced = sendWaiting(code)
   // A background sync wake (app.ts registers one while changes wait): send them, even with no window.
@@ -438,6 +483,27 @@ component App
     nav = push(top(nav).name == "add" ? back(nav) : nav, path("store", id))
   action goBack
     nav = back(nav)
+  action tickMatch(id: string, on: bool)
+    matchSkipped = choose(matchSkipped, id, on ? "" : "skip")
+  action pickProduct(id: string, product: string)
+    matchProducts = choose(matchProducts, id, product)
+  action editMatchCount(id: string, v: string)
+    matchCounts = choose(matchCounts, id, v.split("").filter(c => "0123456789".includes(c)).join(""))
+  action confirmMatches
+    if ticked.length > 0 and not pending(confirmed)
+      send confirmed = confirmMatches(code, storeId, ticked.map(i => i.id), ticked.map(i => chosen(matchProducts, i.id, i.productId)), ticked.map(i => chosen(matchCounts, i.id, `${i.count}`)))
+  action afterConfirm
+    if replyError(confirmed) == ""
+      matchProducts = []
+      matchCounts = []
+      matchSkipped = []
+  action editTheirName(v: string)
+    theirName = v
+  action askName
+    if theirName.trim() != "" and not pending(nameAsked)
+      send nameAsked = askName(code, storeId, theirName.trim())
+  action answerName(id: string, approve: bool)
+    send nameAnswered = answerName(code, id, approve)
   action countAt(id: string)
     picked = id
     nav = select(nav, "stock")
@@ -770,6 +836,22 @@ component App
                       if (not pending(answered) and replyError(answered) != "") or (not pending(copied) and replyError(copied) != "")
                         section
                           text (replyError(answered) != "" ? replyError(answered) : replyError(copied)) role="alert" color="-exact-system-red" testId="queue-error"
+                      if not pending(nameAnswered) and replyError(nameAnswered) != ""
+                        section
+                          text replyError(nameAnswered) role="alert" color="-exact-system-red" testId="names-error"
+                      if nameQueue.length > 0
+                        section testId="names"
+                          header
+                            text "Business Names"
+                          for n in nameQueue key=n.id
+                            row testId=`name-${n.business}` flex-wrap="wrap" gap=8 align-items="center"
+                              column flex="1 1 12rem" min-width=0 gap=2
+                                text n.name font="-exact-headline" overflow-wrap="break-word"
+                                text (n.kind == "check" ? "Signed up on its own. Is this a real business?" : `${n.business} says this is its name at ${n.store}`) font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word"
+                              row gap=12 flex-shrink=0
+                                if n.kind == "name"
+                                  BrandButton(label="Decline", name=`Decline ${n.name}`, kind="danger", wide=false, disabled=pending(nameAnswered), press=answerName(n.id, false), id=`name-decline-${n.business}`)
+                                BrandButton(label="Approve", name=`Approve ${n.name}`, kind="primary", wide=false, disabled=pending(nameAnswered), press=answerName(n.id, true), id=`name-approve-${n.business}`)
                       if waitingRequests.length == 0 and not pending(queue)
                         section
                           text "No requests waiting. New ones show up here." color="-exact-secondary-label" testId="queue-empty"
@@ -882,20 +964,69 @@ component App
                           if st.status == "pending"
                             text (requestHint(lastStatus(myRequests, st.id)) == "" ? "We’ll contact the owner" : requestHint(lastStatus(myRequests, st.id))) font="-exact-footnote" color="-exact-secondary-label" testId="store-hint"
                         if st.status == "synced"
-                          text "Once your products are matched, its sales lower your counts on their own."
+                          if doneMatches.length == 0
+                            text "Once your products are matched, its sales lower your counts on their own."
                         else if st.status == "pending"
                           text "Count it by hand while you wait. When the owner approves, it syncs on its own."
                         else if lastStatus(myRequests, st.id) == "declined"
                           text `Your request was declined: ${lastReason(myRequests, st.id)}` testId="store-reason"
                         else
                           text "You count stock here by hand. Sync it and sales lower your counts on their own."
+                      if st.status == "synced" and matches.store == st.id
+                        if matches.state == "checking"
+                          section testId="match-checking"
+                            header
+                              text "Your Products Here"
+                            text "Checking your business name. Your products here show up once it’s confirmed, usually within a day."
+                        else if matches.state == "unreadable"
+                          section
+                            text "Can’t read this store’s products right now. Try again later." role="alert" color="-exact-system-red" testId="match-unreadable"
+                        else if matches.state == "ready" and openMatches.length > 0
+                          section testId="match-list"
+                            header
+                              text `${openMatches.length} of Your Products Found`
+                            for i in openMatches key=i.id
+                              row testId=`match-${i.id}` flex-wrap="wrap" gap=8 align-items="center"
+                                input type="checkbox" checked=(chosen(matchSkipped, i.id, "") != "skip") change=tickMatch(i.id) aria-label=`Add ${i.name}` testId=`match-tick-${i.id}`
+                                column flex="1 1 10rem" min-width=0 gap=4
+                                  text i.name font="-exact-headline" overflow-wrap="break-word"
+                                  select value=chosen(matchProducts, i.id, i.productId) change=pickProduct(i.id) aria-label=`${i.name} is` testId=`match-product-${i.id}`
+                                    option "New product" value=""
+                                    for p in products.items key=p.id
+                                      option `Your ${p.name}` value=p.id
+                                column flex-shrink=0 align-items="flex-end" gap=2
+                                  text "On shelf" font="-exact-footnote" color="-exact-secondary-label"
+                                  input inputmode="numeric" maxlength=7 value=chosen(matchCounts, i.id, `${i.count}`) input=editMatchCount(i.id) aria-label=`${i.name} on shelf` testId=`match-count-${i.id}` width="4.5rem" min-height=44
+                            if not pending(confirmed) and replyError(confirmed) != ""
+                              text replyError(confirmed) role="alert" color="-exact-system-red" testId="match-error"
+                            row
+                              BrandButton(label=(ticked.length == 1 ? "Add 1 Product" : `Add ${ticked.length} Products`), name=(ticked.length == 1 ? "Add 1 product" : `Add ${ticked.length} products`), kind="primary", wide=true, disabled=(ticked.length == 0 or pending(confirmed)), press=confirmMatches, id="match-add")
+                        else if matches.state == "ready" and doneMatches.length == 0
+                          section testId="match-missing"
+                            header
+                              text `We Couldn’t Find You at ${st.name}`
+                            if matches.asked.status == "waiting"
+                              text `Checking “${matches.asked.name}”. Your products show up here once it’s confirmed.` testId="match-asked"
+                            else
+                              if matches.asked.status == "declined"
+                                text `“${matches.asked.name}” didn’t match. Check the name on your products’ labels at the store.` testId="match-declined"
+                              text "What name does this store use for your products?" font="-exact-footnote" color="-exact-secondary-label"
+                              row
+                                input value=theirName input=editTheirName submit=askName maxlength=100 placeholder="Name on the store’s labels" aria-label="Name this store uses for you" autocomplete="off" testId="their-name" flex=1 min-width=0
+                              if not pending(nameAsked) and replyError(nameAsked) != ""
+                                text replyError(nameAsked) role="alert" color="-exact-system-red" testId="name-error"
+                              row
+                                BrandButton(label="Send", name="Send the name", kind="primary", wide=true, disabled=(theirName.trim() == "" or pending(nameAsked)), press=askName, id="send-name")
+                        else if doneMatches.length > 0
+                          section testId="match-done"
+                            text (doneMatches.length == 1 ? "1 product synced. Its sales lower your count here." : `${doneMatches.length} products synced. Their sales lower your counts here.`)
                       section
                         column gap=4 align-items="stretch"
                           if st.status == "unsynced" and lastStatus(myRequests, st.id) == "declined"
                             BrandButton(label="Fix and Ask Again", name=`Fix and ask again for ${st.name}`, kind="primary", wide=true, disabled=false, press=askAgain(st.id), id="ask-again")
                           else if st.status == "unsynced"
                             BrandButton(label="Sync This Store", name=`Sync ${st.name}`, kind="primary", wide=true, disabled=false, press=syncStore(st.name), id="sync-store")
-                          BrandButton(label="Count Stock Here", name=`Count stock at ${st.name}`, kind=(st.status == "unsynced" ? "quiet" : "primary"), wide=(st.status != "unsynced"), disabled=false, press=countAt(st.id), id="count-here")
+                          BrandButton(label="Count Stock Here", name=`Count stock at ${st.name}`, kind=(st.status == "unsynced" or openMatches.length > 0 ? "quiet" : "primary"), wide=(st.status != "unsynced" and openMatches.length == 0), disabled=false, press=countAt(st.id), id="count-here")
                         footer
                           text (st.out + st.low == 0 ? "" : `${st.out} out, ${st.low} low`) testId="store-totals"
                       section
@@ -985,10 +1116,10 @@ component App
                             link href="/queue" testId="open-queue"
                               column flex=1 min-width=0 gap=2
                                 text "Store Requests"
-                                text "Sync stores businesses ask for" font="-exact-footnote" color="-exact-secondary-label"
-                              if waitingRequests.length > 0
+                                text "Sync stores and check business names" font="-exact-footnote" color="-exact-secondary-label"
+                              if waitingRequests.length + nameQueue.length > 0
                                 column testId="open-queue-count" flex-shrink=0 align-self="center"
-                                  Level(label=`${waitingRequests.length} waiting`, tone="low")
+                                  Level(label=`${waitingRequests.length + nameQueue.length} waiting`, tone="low")
                               image "symbol:forward-chevron" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
                             link href="/businesses" testId="open-businesses"
                               column flex=1 min-width=0 gap=2
