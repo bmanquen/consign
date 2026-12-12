@@ -491,13 +491,14 @@ component App
     matchSkipped = choose(matchSkipped, `${storeId}/${id}`, on ? "" : "skip")
   action pickProduct(id: string, product: string)
     matchProducts = choose(matchProducts, `${storeId}/${id}`, product)
-    matchCounts = product == "" ? matchCounts.filter(c => c.key != `${storeId}/${id}`) : choose(matchCounts, `${storeId}/${id}`, chosen(matches.counts, product, "0"))
   action editMatchCount(id: string, v: string)
     matchCounts = choose(matchCounts, `${storeId}/${id}`, v.split("").filter(c => "0123456789".includes(c)).join(""))
   action confirmMatches
     if sending.length > 0 and not pending(confirmed)
       matchSent = sending.map(i => `${storeId}/${i.id}`)
-      send confirmed = confirmMatches(code, storeId, sending.map(i => i.id), sending.map(i => chosen(matchProducts, `${storeId}/${i.id}`, i.productId)), sending.map(i => chosen(matchCounts, `${storeId}/${i.id}`, `${i.count}`)))
+      send confirmed = confirmMatches(code, storeId, sending.map(i => i.id), sending.map(i => chosen(matchProducts, `${storeId}/${i.id}`, i.productId)), sending.map(i => chosen(matchCounts, `${storeId}/${i.id}`, "")))
+  action retryMatches
+    refresh matches
   action afterConfirm
     if replyError(confirmed) == ""
       matchProducts = matchProducts.filter(c => not matchSent.includes(c.key))
@@ -992,7 +993,9 @@ component App
                             text "Checking your business name. Your products here show up once it’s confirmed, usually within a day."
                         else if matches.state == "unreadable"
                           section
-                            text "Can’t read this store’s products right now. Try again later." role="alert" color="-exact-system-red" testId="match-unreadable"
+                            text "Can’t read this store’s products right now." role="alert" color="-exact-system-red" testId="match-unreadable"
+                            row
+                              BrandButton(label="Try Again", name="Try again", kind="quiet", wide=true, disabled=false, press=retryMatches, id="match-retry")
                         else if matches.state == "ready" and openMatches.length > 0
                           section testId="match-list"
                             header
@@ -1009,7 +1012,7 @@ component App
                                       option `Your ${p.name}` value=p.id
                                 column flex-shrink=0 align-items="flex-end" gap=2
                                   text "On shelf" font="-exact-footnote" color="-exact-secondary-label"
-                                  input inputmode="numeric" maxlength=7 value=chosen(matchCounts, `${storeId}/${i.id}`, `${i.count}`) input=editMatchCount(i.id) aria-label=`${i.name} on shelf` testId=`match-count-${i.id}` width="4.5rem" min-height=44
+                                  input inputmode="numeric" maxlength=7 value=chosen(matchCounts, `${storeId}/${i.id}`, chosen(matches.counts, chosen(matchProducts, `${storeId}/${i.id}`, i.productId), "0")) input=editMatchCount(i.id) aria-label=`${i.name} on shelf` testId=`match-count-${i.id}` width="4.5rem" min-height=44
                             if not pending(confirmed) and replyError(confirmed) != ""
                               text replyError(confirmed) role="alert" color="-exact-system-red" testId="match-error"
                             row

@@ -1574,12 +1574,13 @@ test('a second item with a product’s name offers that product and its count, a
     const second = got.items.find((i: { id: string }) => i.id === 'I2');
     expect([second.productId, second.count]).toEqual([eggs, 7]);
     expect(got.counts).toEqual([{ productId: eggs, count: 7 }]);
-    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I2', productId: second.productId, count: second.count }] }, farm)).status).toBe(200);
+    await call('POST', '/set', { storeId: '1', productId: eggs, count: 9 }, farm);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I2', productId: second.productId, count: null }] }, farm)).status).toBe(200);
     const twice = { items: [{ itemId: 'I3', productId: '', count: 2 }, { itemId: 'I4', productId: '', count: 5 }] };
     expect((await call('POST', '/stores/1/matches', twice, farm)).status).toBe(400);
     expect((await db.execute("SELECT count(*) AS n FROM products WHERE lower(name) = 'honey'")).rows[0].n).toBe(0);
     const stock = await json('GET', '/stores/1/stock?ids=text', undefined, farm);
-    expect(stock.map((l: { name: string; count: number }) => [l.name, l.count])).toEqual([['Eggs', 7]]);
+    expect(stock.map((l: { name: string; count: number }) => [l.name, l.count])).toEqual([['Eggs', 9]]);
   } finally {
     restore();
   }

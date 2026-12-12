@@ -1088,15 +1088,15 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       for (const pick of picks) {
         const item = typeof pick.itemId === 'string' ? open.get(pick.itemId) : undefined;
         const { count } = pick;
-        if (!item || typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MAX_COUNT) return send({ error: INVALID }, 400);
+        if (!item || (count !== null && (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MAX_COUNT))) return send({ error: INVALID }, 400);
         open.delete(item.id);
         const chosen = typeof pick.productId === 'string' ? pick.productId : '';
         if (chosen && !own.some((p) => p.id === chosen)) return send({ error: REMOVED }, 409);
         const name = item.name.trim() || 'Product';
         if (!chosen && name.length > MAX_NAME) return send({ error: `Pick a product for “${name.slice(0, 40).trim()}…”. Its name is too long to add as a new product.` }, 400);
         const target = chosen || own.find((p) => p.name === sqlLower(name))?.id || `new/${sqlLower(name)}`;
-        if ((counts.get(target) ?? count) !== count) return send({ error: 'Two of these items go to the same product with different counts. Give them the same count.' }, 400);
-        counts.set(target, count);
+        if (count !== null && (counts.get(target) ?? count) !== count) return send({ error: 'Two of these items go to the same product with different counts. Give them the same count.' }, 400);
+        if (count !== null) counts.set(target, count);
         const product = chosen
           ? '(SELECT id FROM products WHERE id = ?4 AND org_id = ?3)'
           : '(SELECT id FROM products WHERE org_id = ?3 AND lower(name) = lower(?4) ORDER BY id LIMIT 1)';
@@ -1111,7 +1111,10 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
                 },
               ]),
           { sql: `INSERT INTO register_items (store_id, item_id, org_id, product_id, confirmed_at) SELECT ?1, ?2, ?3, ${product}, ?5 WHERE ${linked}`, args: [id, item.id, org, key, now] },
-          { sql: `INSERT INTO stock SELECT ?1, ${product}, ?2 WHERE ${linked} ON CONFLICT DO UPDATE SET count = excluded.count`, args: [id, count, org, key] },
+          {
+            sql: `INSERT INTO stock SELECT ?1, ${product}, coalesce(?2, 0) WHERE ${linked} ON CONFLICT DO UPDATE SET count = ${count === null ? 'count' : 'excluded.count'}`,
+            args: [id, count, org, key],
+          },
         );
       }
       const done = await db.batch(writes, 'write').then((rs) => rs.some((r) => r.rowsAffected > 0), () => null);
