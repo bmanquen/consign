@@ -938,6 +938,9 @@ test "a synced store's products are checked off and added with what's on the she
   expect tree has "match-I2"
   expect tree missing "match-I1"
   expect state products.items.0.name == "House Blend"
+  expect disabled "match-add"
+  tap "match-tick-I2"
+  expect text "match-add" == "Add 1 Product"
   tap "match-add"
   clock data
   clock settle

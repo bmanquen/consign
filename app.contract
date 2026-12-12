@@ -264,6 +264,7 @@ component App
   state matchProducts: Choice[] = []
   state matchCounts: Choice[] = []
   state matchSkipped: Choice[] = []
+  state matchSent: string[] = []
   state theirName = ""
   resource media = exactViewport() as shape Media
   resource host = whichHost() as shape Host else empty()
@@ -288,6 +289,7 @@ component App
   derive openMatches = matches.store == storeId ? matches.items.filter(i => not i.confirmed) : []
   derive doneMatches = matches.store == storeId ? matches.items.filter(i => i.confirmed) : []
   derive ticked = openMatches.filter(i => chosen(matchSkipped, `${storeId}/${i.id}`, "") != "skip")
+  derive sending = ticked.slice(0, 200)
   resource page = exactPage() as shape Page
   derive android = page.platform == "android"
   resource stores = loadStores(code) as shape Names else empty()
@@ -489,13 +491,15 @@ component App
   action editMatchCount(id: string, v: string)
     matchCounts = choose(matchCounts, `${storeId}/${id}`, v.split("").filter(c => "0123456789".includes(c)).join(""))
   action confirmMatches
-    if ticked.length > 0 and not pending(confirmed)
-      send confirmed = confirmMatches(code, storeId, ticked.map(i => i.id), ticked.map(i => chosen(matchProducts, `${storeId}/${i.id}`, i.productId)), ticked.map(i => chosen(matchCounts, `${storeId}/${i.id}`, `${i.count}`)))
+    if sending.length > 0 and not pending(confirmed)
+      matchSent = sending.map(i => `${storeId}/${i.id}`)
+      send confirmed = confirmMatches(code, storeId, sending.map(i => i.id), sending.map(i => chosen(matchProducts, `${storeId}/${i.id}`, i.productId)), sending.map(i => chosen(matchCounts, `${storeId}/${i.id}`, `${i.count}`)))
   action afterConfirm
     if replyError(confirmed) == ""
-      matchProducts = []
-      matchCounts = []
-      matchSkipped = []
+      matchProducts = matchProducts.filter(c => not matchSent.includes(c.key))
+      matchCounts = matchCounts.filter(c => not matchSent.includes(c.key))
+      matchSkipped = matchSkipped.filter(c => not matchSent.includes(c.key))
+    matchSent = []
   action editTheirName(v: string)
     theirName = v
   action askName
@@ -624,6 +628,7 @@ component App
     matchProducts = []
     matchCounts = []
     matchSkipped = []
+    matchSent = []
     theirName = ""
     code = ""
     email = ""
@@ -1003,7 +1008,7 @@ component App
                             if not pending(confirmed) and replyError(confirmed) != ""
                               text replyError(confirmed) role="alert" color="-exact-system-red" testId="match-error"
                             row
-                              BrandButton(label=(ticked.length == 1 ? "Add 1 Product" : `Add ${ticked.length} Products`), name=(ticked.length == 1 ? "Add 1 product" : `Add ${ticked.length} products`), kind="primary", wide=true, disabled=(ticked.length == 0 or pending(confirmed)), press=confirmMatches, id="match-add")
+                              BrandButton(label=(sending.length == 1 ? "Add 1 Product" : `Add ${sending.length} Products`), name=(sending.length == 1 ? "Add 1 product" : `Add ${sending.length} products`), kind="primary", wide=true, disabled=(sending.length == 0 or pending(confirmed)), press=confirmMatches, id="match-add")
                         else if matches.state == "ready" and doneMatches.length == 0
                           section testId="match-missing"
                             header

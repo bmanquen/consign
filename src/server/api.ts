@@ -1059,11 +1059,10 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const counted = (
         await db.execute({ sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? WHERE p.org_id = ?', args: [id, org] })
       ).rows.map((r) => ({ id: String(r.id), name: String(r.name), count: Number(r.count) }));
-      const linked = new Set(m.confirmed.values());
       return send({
         state: m.state,
         items: m.items.map((i) => {
-          const product = counted.find((p) => p.id === m.confirmed.get(i.id)) ?? counted.find((p) => !linked.has(p.id) && p.name.toLowerCase() === i.name.trim().toLowerCase());
+          const product = counted.find((p) => p.id === m.confirmed.get(i.id)) ?? counted.find((p) => p.name.toLowerCase() === i.name.trim().slice(0, MAX_NAME).trim().toLowerCase());
           return { id: i.id, name: i.name, confirmed: m.confirmed.has(i.id), productId: product?.id ?? '', count: product?.count ?? 0 };
         }),
         asked: asked ? { name: String(asked.name), status: String(asked.status) } : null,
@@ -1077,17 +1076,22 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const m = await matched(db, org, id);
       if (m.state !== 'ready') return send({ error: 'This store’s products can’t be matched yet.' }, 409);
       const open = new Map(m.items.filter((i) => !m.confirmed.has(i.id)).map((i) => [i.id, i]));
-      const own = new Set((await db.execute({ sql: 'SELECT id FROM products WHERE org_id = ?', args: [org] })).rows.map((r) => String(r.id)));
+      const own = (await db.execute({ sql: 'SELECT id, name FROM products WHERE org_id = ?', args: [org] })).rows.map((r) => ({ id: String(r.id), name: String(r.name).toLowerCase() }));
+      const counts = new Map<string, number>();
       const writes = [];
       const now = Date.now();
+      const linked = 'EXISTS (SELECT 1 FROM org_stores WHERE org_id = ?3 AND store_id = ?1)';
       for (const pick of picks) {
         const item = typeof pick.itemId === 'string' ? open.get(pick.itemId) : undefined;
         const { count } = pick;
         if (!item || typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MAX_COUNT) return send({ error: INVALID }, 400);
         open.delete(item.id);
         const chosen = typeof pick.productId === 'string' ? pick.productId : '';
-        if (chosen && !own.has(chosen)) return send({ error: REMOVED }, 409);
+        if (chosen && !own.some((p) => p.id === chosen)) return send({ error: REMOVED }, 409);
         const name = item.name.trim().slice(0, MAX_NAME).trim() || 'Product';
+        const target = chosen || own.find((p) => p.name === name.toLowerCase())?.id || `new/${name.toLowerCase()}`;
+        if ((counts.get(target) ?? count) !== count) return send({ error: 'Two of these items go to the same product with different counts. Give them the same count.' }, 400);
+        counts.set(target, count);
         const product = chosen
           ? '(SELECT id FROM products WHERE id = ?4 AND org_id = ?3)'
           : '(SELECT id FROM products WHERE org_id = ?3 AND lower(name) = lower(?4) ORDER BY id LIMIT 1)';
@@ -1097,15 +1101,16 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
             ? []
             : [
                 {
-                  sql: 'INSERT INTO products (id, name, org_id) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM products WHERE org_id = ?3 AND lower(name) = lower(?2))',
-                  args: [crypto.randomUUID(), name, org],
+                  sql: `INSERT INTO products (id, name, org_id) SELECT ?2, ?4, ?3 WHERE ${linked} AND NOT EXISTS (SELECT 1 FROM products WHERE org_id = ?3 AND lower(name) = lower(?4))`,
+                  args: [id, crypto.randomUUID(), org, name],
                 },
               ]),
-          { sql: `INSERT INTO register_items (store_id, item_id, org_id, product_id, confirmed_at) SELECT ?1, ?2, ?3, ${product}, ?5`, args: [id, item.id, org, key, now] },
-          { sql: `INSERT INTO stock SELECT ?1, ${product}, ?2 WHERE 1 ON CONFLICT DO UPDATE SET count = excluded.count`, args: [id, count, org, key] },
+          { sql: `INSERT INTO register_items (store_id, item_id, org_id, product_id, confirmed_at) SELECT ?1, ?2, ?3, ${product}, ?5 WHERE ${linked}`, args: [id, item.id, org, key, now] },
+          { sql: `INSERT INTO stock SELECT ?1, ${product}, ?2 WHERE ${linked} ON CONFLICT DO UPDATE SET count = excluded.count`, args: [id, count, org, key] },
         );
       }
-      const done = await db.batch(writes, 'write').then(() => true, () => false);
+      const done = await db.batch(writes, 'write').then((rs) => rs.some((r) => r.rowsAffected > 0), () => null);
+      if (done === false) return removed();
       return done ? send({ ok: true }) : send({ error: 'Someone confirmed some of these products already. The list is up to date now.' }, 409);
     }
     case 'POST :list/:id/name': {
