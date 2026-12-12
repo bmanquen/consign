@@ -394,7 +394,7 @@ component App
     refresh products
     refresh stock
     refresh nameQueue
-    if matches.state == "checking" or (matches.asked.status == "waiting" and openMatches.length == 0 and doneMatches.length == 0)
+    if matches.state == "checking" or matches.state == "unsynced" or (matches.asked.status == "waiting" and openMatches.length == 0 and doneMatches.length == 0)
       refresh matches
   action sendWaiting
     send synced = sendWaiting(code)
@@ -491,7 +491,7 @@ component App
     matchSkipped = choose(matchSkipped, `${storeId}/${id}`, on ? "" : "skip")
   action pickProduct(id: string, product: string)
     matchProducts = choose(matchProducts, `${storeId}/${id}`, product)
-    matchCounts = choose(matchCounts, `${storeId}/${id}`, chosen(matches.counts, product, "0"))
+    matchCounts = product == "" ? matchCounts.filter(c => c.key != `${storeId}/${id}`) : choose(matchCounts, `${storeId}/${id}`, chosen(matches.counts, product, "0"))
   action editMatchCount(id: string, v: string)
     matchCounts = choose(matchCounts, `${storeId}/${id}`, v.split("").filter(c => "0123456789".includes(c)).join(""))
   action confirmMatches
@@ -1003,7 +1003,8 @@ component App
                                 column flex="1 1 10rem" min-width=0 gap=4
                                   text i.name font="-exact-headline" overflow-wrap="break-word"
                                   select value=chosen(matchProducts, `${storeId}/${i.id}`, i.productId) change=pickProduct(i.id) aria-label=`${i.name} is` testId=`match-product-${i.id}`
-                                    option "New product" value=""
+                                    if i.productId == ""
+                                      option "New product" value=""
                                     for p in products.items key=p.id
                                       option `Your ${p.name}` value=p.id
                                 column flex-shrink=0 align-items="flex-end" gap=2
