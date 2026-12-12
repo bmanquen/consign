@@ -164,6 +164,7 @@ shape Matches
   state: string
   items: MatchItem[]
   asked: Asked
+  counts: Choice[]
 
 shape Choice
   key: string
@@ -393,6 +394,8 @@ component App
     refresh products
     refresh stock
     refresh nameQueue
+    if matches.state == "checking"
+      refresh matches
   action sendWaiting
     send synced = sendWaiting(code)
   // A background sync wake (app.ts registers one while changes wait): send them, even with no window.
@@ -488,6 +491,7 @@ component App
     matchSkipped = choose(matchSkipped, `${storeId}/${id}`, on ? "" : "skip")
   action pickProduct(id: string, product: string)
     matchProducts = choose(matchProducts, `${storeId}/${id}`, product)
+    matchCounts = choose(matchCounts, `${storeId}/${id}`, chosen(matches.counts, product, "0"))
   action editMatchCount(id: string, v: string)
     matchCounts = choose(matchCounts, `${storeId}/${id}`, v.split("").filter(c => "0123456789".includes(c)).join(""))
   action confirmMatches

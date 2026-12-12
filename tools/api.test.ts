@@ -1456,7 +1456,7 @@ test('a business that signed up sees no matches until the admin checks its name 
   const org = String((await db.execute("SELECT id FROM organization WHERE name = 'Sunrise Farm'")).rows[0].id);
   const restore = await cloverStore([org], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
   try {
-    expect(await json('GET', '/stores/1/matches', undefined, token)).toEqual({ state: 'checking', items: [], asked: null });
+    expect(await json('GET', '/stores/1/matches', undefined, token)).toEqual({ state: 'checking', items: [], asked: null, counts: [] });
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 3 }] }, token)).status).toBe(409);
     expect((await call('GET', '/names', undefined, token)).status).toBe(403);
     const waiting = await json('GET', '/names', undefined, await admin());
@@ -1521,7 +1521,7 @@ test('an unsynced store has nothing to match', async () => {
   const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
   await addStore('Corner');
   await db.execute("INSERT INTO org_stores VALUES ('Sunrise Farm', '1')");
-  expect(await json('GET', '/stores/1/matches', undefined, farm)).toEqual({ state: 'unsynced', items: [], asked: null });
+  expect(await json('GET', '/stores/1/matches', undefined, farm)).toEqual({ state: 'unsynced', items: [], asked: null, counts: [] });
 });
 
 test('an item another vendor already confirmed leaves every other vendor’s list', async () => {
@@ -1570,8 +1570,10 @@ test('a second item with a product’s name offers that product and its count, a
   try {
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 7 }] }, farm)).status).toBe(200);
     const eggs = String((await db.execute("SELECT id FROM products WHERE name = 'Eggs'")).rows[0].id);
-    const second = (await json('GET', '/stores/1/matches', undefined, farm)).items.find((i: { id: string }) => i.id === 'I2');
+    const got = await json('GET', '/stores/1/matches', undefined, farm);
+    const second = got.items.find((i: { id: string }) => i.id === 'I2');
     expect([second.productId, second.count]).toEqual([eggs, 7]);
+    expect(got.counts).toEqual([{ productId: eggs, count: 7 }]);
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I2', productId: second.productId, count: second.count }] }, farm)).status).toBe(200);
     const twice = { items: [{ itemId: 'I3', productId: '', count: 2 }, { itemId: 'I4', productId: '', count: 5 }] };
     expect((await call('POST', '/stores/1/matches', twice, farm)).status).toBe(400);
@@ -1618,7 +1620,7 @@ test('a Square store matches its location’s items by category or reporting cat
     '': {
       cursor: 'p2',
       objects: [
-        { id: 'A', type: 'ITEM', item_data: { name: 'Eggs', categories: [{ id: 'CAT1' }], variations: [variation('V1'), variation('V2', { absent_at_location_ids: ['L1'] })] } },
+        { id: 'A', type: 'ITEM', item_data: { name: 'Eggs', categories: [{ id: 'CAT1' }], variations: [variation('V1'), variation('V2', { absent_at_location_ids: ['L1'], item_variation_data: { name: 'Half dozen' } })] } },
         { id: 'B', type: 'ITEM', present_at_all_locations: false, present_at_location_ids: ['L2'], item_data: { name: 'Milk', categories: [{ id: 'CAT1' }], variations: [variation('V3')] } },
       ],
     },
@@ -1645,7 +1647,7 @@ test('a Square store matches its location’s items by category or reporting cat
   });
   try {
     const got = await json('GET', '/stores/1/matches', undefined, farm);
-    expect([got.state, ...got.items.map((i: { id: string; name: string }) => `${i.id} ${i.name}`)]).toEqual(['ready', 'V1 Eggs', 'V4 Honey']);
+    expect([got.state, ...got.items.map((i: { id: string; name: string }) => `${i.id} ${i.name}`)]).toEqual(['ready', 'V1 Eggs, Dozen', 'V4 Honey']);
     expect(sent).toEqual(['refresh_token']);
     expect(await tokens('square_connections')).toEqual([['M1', 'new', 'r2', '1']]);
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'V2', productId: '', count: 1 }] }, farm)).status).toBe(400);

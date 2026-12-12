@@ -491,12 +491,14 @@ async function readSquareCatalog(token: string, location: string | null): Promis
       const named = [...records(data.categories).map((c) => String(c.id)), ...(isRecord(data.reporting_category) ? [String(data.reporting_category.id)] : [])]
         .map((id) => categories.get(id) ?? '')
         .filter(Boolean);
-      const variations = records(data.variations).filter((v) => v.is_deleted !== true && atLocation(v, location));
-      return variations.map((v) => {
-        const variation = isRecord(v.item_variation_data) ? String(v.item_variation_data.name ?? '') : '';
-        const name = String(data.name ?? '');
-        return { id: String(v.id), name: variations.length > 1 && variation ? `${name}, ${variation}` : name, categories: named };
-      });
+      const variations = records(data.variations).filter((v) => v.is_deleted !== true);
+      return variations
+        .filter((v) => atLocation(v, location))
+        .map((v) => {
+          const variation = isRecord(v.item_variation_data) ? String(v.item_variation_data.name ?? '') : '';
+          const name = String(data.name ?? '');
+          return { id: String(v.id), name: variations.length > 1 && variation ? `${name}, ${variation}` : name, categories: named };
+        });
     });
 }
 
@@ -1066,6 +1068,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           return { id: i.id, name: i.name, confirmed: m.confirmed.has(i.id), productId: product?.id ?? '', count: product?.count ?? 0 };
         }),
         asked: asked ? { name: String(asked.name), status: String(asked.status) } : null,
+        counts: m.state === 'ready' ? counted.map((p) => ({ productId: p.id, count: p.count })) : [],
       });
     }
     case 'POST :list/:id/matches': {
