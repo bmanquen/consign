@@ -7,8 +7,8 @@ import { makeAuth } from '../src/server/auth.ts';
 import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
 import { seal, sealTokens, unseal } from '../src/server/tokens.ts';
 
-const TOKEN_KEY = Buffer.alloc(32, 7).toString('base64');
-process.env.TOKEN_KEY = TOKEN_KEY;
+const TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+process.env.TOKEN_ENCRYPTION_KEY = TOKEN_ENCRYPTION_KEY;
 
 let db: ReturnType<typeof createClient>;
 let server: Server;
@@ -248,7 +248,7 @@ const tokens = async (table: string) =>
   Promise.all(
     (await db.execute(`SELECT merchant_id, access_token, refresh_token, store_id FROM ${table} ORDER BY merchant_id`)).rows.map(async (r) => {
       expect([String(r.access_token).slice(0, 3), String(r.refresh_token).slice(0, 3)]).toEqual(['v1.', 'v1.']);
-      return [r.merchant_id, await unseal(TOKEN_KEY, String(r.access_token)), await unseal(TOKEN_KEY, String(r.refresh_token)), r.store_id];
+      return [r.merchant_id, await unseal(TOKEN_ENCRYPTION_KEY, String(r.access_token)), await unseal(TOKEN_ENCRYPTION_KEY, String(r.refresh_token)), r.store_id];
     }),
   );
 const registers = async () =>
@@ -547,9 +547,9 @@ test('tokens saved before encryption are sealed once, and their stores learn the
     'write',
   );
   await migrateAccounts(db, server.auth, server.adminEmail);
-  await sealTokens(db, TOKEN_KEY);
+  await sealTokens(db, TOKEN_ENCRYPTION_KEY);
   const once = (await db.execute('SELECT access_token FROM clover_connections')).rows[0].access_token;
-  await sealTokens(db, TOKEN_KEY);
+  await sealTokens(db, TOKEN_ENCRYPTION_KEY);
   expect((await db.execute('SELECT access_token FROM clover_connections')).rows[0].access_token).toBe(once);
   expect(await tokens('square_connections')).toEqual([['M1', 'a1', 'r1', '1']]);
   expect(await tokens('clover_connections')).toEqual([['M2', 'a2', '', '2']]);
@@ -649,7 +649,7 @@ test('a store owner approves read-only Clover access, and only their own browser
 
 test('a Clover store reads as its categories, items and paid sales, refreshing an expired token first', async () => {
   Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: 'sandbox' });
-  await db.execute({ sql: "INSERT INTO clover_connections VALUES ('M1', ?, ?, 1000, 0, 's1')", args: [await seal(TOKEN_KEY, 'old'), await seal(TOKEN_KEY, 'r1')] });
+  await db.execute({ sql: "INSERT INTO clover_connections VALUES ('M1', ?, ?, 1000, 0, 's1')", args: [await seal(TOKEN_ENCRYPTION_KEY, 'old'), await seal(TOKEN_ENCRYPTION_KEY, 'r1')] });
   const auth: string[] = [];
   const realFetch = globalThis.fetch;
   // Like Clover's sandbox: a second request while one is in flight, and the first categories read, get 429.

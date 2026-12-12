@@ -8,7 +8,7 @@ The app was called Co-op Inventory. Only the name people see changed (`name`, `s
 
 EAS Workflows deploy automatically: adding the `preview` label to a pull request deploys a preview on the test database (`.eas/workflows/deploy-preview.yml`; remove and re-add the label to deploy a later push), and every merge to `main` deploys to production (`.eas/workflows/deploy-production.yml`). Both use Expo's monthly CI minutes; when those run out, nothing deploys until they reset on the 1st, so deploy by hand. The commands below are for deploying by hand.
 
-Server settings (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `TEAM_CODE`) are EAS environment variables with **sensitive** visibility (Expo Hosting can't use secret ones). `TOKEN_KEY` seals the Square and Clover tokens in the database: make it with `openssl rand -base64 32`, and keep it, because a new key means every store opens its approve link again. The `--environment` flag picks the database:
+Server settings (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `TEAM_CODE`) are EAS environment variables with **sensitive** visibility (Expo Hosting can't use secret ones). `TOKEN_ENCRYPTION_KEY` seals the Square and Clover tokens in the database: make it with `openssl rand -base64 32`, and keep it, because a new key means every store opens its approve link again. The `--environment` flag picks the database:
 
 ```bash
 # Preview link, uses the test database

@@ -6,11 +6,11 @@ type Db = Pick<Client, 'execute'>;
 const SEALED = 'v1.';
 const TABLES = ['square_connections', 'clover_connections'];
 
-export const tokenKey = () => process.env.TOKEN_KEY;
+export const tokenEncryptionKey = () => process.env.TOKEN_ENCRYPTION_KEY;
 
 const aes = (key: string) => {
   const raw = Buffer.from(key, 'base64');
-  if (raw.length !== 32) throw new Error('TOKEN_KEY must be 32 bytes in base64 (openssl rand -base64 32)');
+  if (raw.length !== 32) throw new Error('TOKEN_ENCRYPTION_KEY must be 32 bytes in base64 (openssl rand -base64 32)');
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 };
 

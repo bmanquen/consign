@@ -2,7 +2,7 @@
 import { createClient, type InArgs } from "@libsql/client/web";
 import { getMigrations } from 'better-auth/db/migration';
 import type { Auth } from './auth';
-import { sealTokens, tokenKey } from './tokens';
+import { sealTokens, tokenEncryptionKey } from './tokens';
 import { SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type DatabaseConnection, type Dialect, type Driver } from 'kysely';
 
 let client: ReturnType<typeof createClient> | undefined;
@@ -167,7 +167,7 @@ export const ready = async (auth: Auth, adminEmail?: string) => {
       schema = undefined;
       throw e;
     }));
-  const key = tokenKey();
+  const key = tokenEncryptionKey();
   if (key)
     await (sealed ??= sealTokens(db(), key).catch((e) => {
       sealed = undefined;

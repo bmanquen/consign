@@ -5,7 +5,7 @@ import type { Client } from '@libsql/client/web';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Auth } from './auth';
 import { OFF_BY_ONE } from './db';
-import { seal, tokenKey, unseal } from './tokens';
+import { seal, tokenEncryptionKey, unseal } from './tokens';
 
 const MAX_COUNT = 1_000_000;
 const MAX_NAME = 100;
@@ -154,7 +154,7 @@ const stateCookie = (req: Request, name: string) => {
 // Square OAuth: /square/connect?link=… is the approve link, /square/callback its Redirect URL. No team code,
 // because the store owner opens them.
 async function square(req: Request, path: string, db: Client, signing: string): Promise<Response> {
-  const [appId, secret, key] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET, tokenKey()];
+  const [appId, secret, key] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET, tokenEncryptionKey()];
   if (!appId || !secret || !key) return page('Square isn’t set up on this server yet.', 500);
   const host = process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
   const q = new URL(req.url).searchParams;
@@ -322,7 +322,7 @@ const cloverPost = async (path: string, body: Record<string, string>) => {
 // and /clover/callback its Site URL. No team code, because the store owner opens them. Read-only is set on the
 // Clover app itself (Merchant, Inventory and Orders: Read), not in this link.
 async function clover(req: Request, path: string, db: Client, signing: string): Promise<Response> {
-  const [appId, secret, key] = [process.env.CLOVER_APP_ID, process.env.CLOVER_APP_SECRET, tokenKey()];
+  const [appId, secret, key] = [process.env.CLOVER_APP_ID, process.env.CLOVER_APP_SECRET, tokenEncryptionKey()];
   if (!appId || !secret || !key) return page('Clover isn’t set up on this server yet.', 500);
   const q = new URL(req.url).searchParams;
   if (path === '/clover/connect') {
@@ -361,8 +361,8 @@ async function clover(req: Request, path: string, db: Client, signing: string): 
 async function cloverToken(db: Client, merchantId: string) {
   const row = (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
   if (!row) return undefined;
-  const key = tokenKey();
-  if (!key) throw new Error('TOKEN_KEY is not set on the server');
+  const key = tokenEncryptionKey();
+  if (!key) throw new Error('TOKEN_ENCRYPTION_KEY is not set on the server');
   const expires = Number(row.expires_at);
   if (expires === 0 || expires * 1000 > Date.now() + 60_000) return unseal(key, String(row.access_token));
   const t = await cloverPost('/oauth/v2/refresh', { client_id: process.env.CLOVER_APP_ID ?? '', refresh_token: await unseal(key, String(row.refresh_token)) });
