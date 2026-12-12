@@ -1035,7 +1035,7 @@ component App
                                 BrandButton(label="Send", name="Send the name", kind="primary", wide=true, disabled=(theirName.trim() == "" or pending(nameAsked)), press=askName, id="send-name")
                         else if doneMatches.length > 0
                           section testId="match-done"
-                            text (doneMatches.length == 1 ? "1 product synced. Its sales lower your count here." : `${doneMatches.length} products synced. Their sales lower your counts here.`)
+                            text (doneMatches.length == 1 ? "1 product matched. Keep counting it by hand here until its sales lower your count on their own." : `${doneMatches.length} products matched. Keep counting them by hand here until their sales lower your counts on their own.`)
                       section
                         column gap=4 align-items="stretch"
                           if st.status == "unsynced" and lastStatus(myRequests, st.id) == "declined"
