@@ -951,7 +951,7 @@ test "a synced store's products are checked off and added with what's on the she
   clock data
   clock settle
   expect tree missing "match-list"
-  expect text "match-done" == "2 products synced. Their sales lower your counts here."
+  expect text "match-done" == "2 products matched. Keep counting them by hand here until their sales lower your counts on their own."
   tap "count-here"
   clock data
   clock settle
