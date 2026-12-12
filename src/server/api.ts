@@ -391,25 +391,32 @@ async function cloverAll(token: string, path: string): Promise<Json[]> {
   }
 }
 
+async function cloverCatalog(token: string, merchantId: string): Promise<Pick<Register, 'categories' | 'items'>> {
+  const m = `/v3/merchants/${merchantId}`;
+  const categories = await cloverAll(token, `${m}/categories`);
+  const items = await cloverAll(token, `${m}/items?expand=categories`);
+  return {
+    categories: categories.map((c) => ({ id: String(c.id), name: String(c.name ?? '') })),
+    items: items.map((i) => ({
+      id: String(i.id),
+      name: String(i.name ?? ''),
+      sku: String(i.sku ?? ''),
+      barcode: String(i.code ?? ''),
+      cents: Number(i.price ?? 0),
+      categoryIds: (i.categories?.elements ?? []).map((c: Json) => String(c.id)),
+    })),
+  };
+}
+
 // A Clover merchant's categories, items and the last `days` of sales.
 // shortcut: sales are paid orders' (`locked`) line items, less refunded ones; exchanges and discounts are left to sales sync.
 async function readClover(token: string, merchantId: string, days: number): Promise<Register> {
-  const m = `/v3/merchants/${merchantId}`;
   const since = Date.now() - days * 86_400_000;
   // One request at a time, for Clover's per-token limit.
-  const categories = await cloverAll(token, `${m}/categories`);
-  const items = await cloverAll(token, `${m}/items?expand=categories`);
-  const orders = await cloverAll(token, `${m}/orders?${new URLSearchParams({ filter: `createdTime>=${since}`, expand: 'lineItems' })}`);
+  const catalog = await cloverCatalog(token, merchantId);
+  const orders = await cloverAll(token, `/v3/merchants/${merchantId}/orders?${new URLSearchParams({ filter: `createdTime>=${since}`, expand: 'lineItems' })}`);
   return {
-    categories: categories.map((c) => ({ id: c.id, name: c.name ?? '' })),
-    items: items.map((i) => ({
-      id: i.id,
-      name: i.name ?? '',
-      sku: i.sku ?? '',
-      barcode: i.code ?? '',
-      cents: i.price ?? 0,
-      categoryIds: (i.categories?.elements ?? []).map((c: Json) => c.id),
-    })),
+    ...catalog,
     // A line item is one of its item, or `unitQty` thousandths of a unit for an item sold by weight or measure.
     sales: orders
       .filter((o) => o.state === 'locked')
@@ -422,6 +429,117 @@ async function readClover(token: string, merchantId: string, days: number): Prom
           }),
       ),
   };
+}
+
+const squareHost = () => (process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com');
+
+async function squareToken(db: Client, merchantId: string) {
+  const row = (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM square_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
+  if (!row) return undefined;
+  const key = tokenEncryptionKey();
+  if (!key) throw new Error('TOKEN_ENCRYPTION_KEY is not set on the server');
+  if (Date.parse(String(row.expires_at)) > Date.now() + 86_400_000) return unseal(key, String(row.access_token));
+  const res = await fetch(`${squareHost()}/oauth2/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      client_id: process.env.SQUARE_APP_ID ?? '',
+      client_secret: process.env.SQUARE_APP_SECRET ?? '',
+      grant_type: 'refresh_token',
+      refresh_token: await unseal(key, String(row.refresh_token)),
+    }),
+  });
+  const t: Record<string, unknown> = await res.json().catch(() => ({}));
+  const { access_token: access, refresh_token: refresh, expires_at: expires } = t;
+  if (!res.ok || !isText(access) || !isText(refresh) || !isText(expires)) throw new Error('Square refused the refresh token');
+  await db.execute({
+    sql: 'UPDATE square_connections SET access_token = ?2, refresh_token = ?3, expires_at = ?4 WHERE merchant_id = ?1',
+    args: [merchantId, await seal(key, access), await seal(key, refresh), expires],
+  });
+  return access;
+}
+
+type CatalogItem = { id: string; name: string; categories: string[] };
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const records = (v: unknown) => (Array.isArray(v) ? v.filter(isRecord) : []);
+const atLocation = (o: Record<string, unknown>, location: string | null) => {
+  if (location === null) return true;
+  const ids = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  return o.present_at_all_locations === false ? ids(o.present_at_location_ids).includes(location) : !ids(o.absent_at_location_ids).includes(location);
+};
+
+async function readSquareCatalog(token: string, location: string | null): Promise<CatalogItem[]> {
+  const objects: Record<string, unknown>[] = [];
+  for (let cursor = ''; ; ) {
+    const res = await fetch(`${squareHost()}/v2/catalog/list?${new URLSearchParams({ types: 'ITEM,CATEGORY', ...(cursor && { cursor }) })}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error(`Square answered ${res.status} for its catalog`);
+    const body: unknown = await res.json();
+    if (!isRecord(body)) throw new Error('Square sent an invalid catalog');
+    objects.push(...records(body.objects));
+    if (typeof body.cursor !== 'string' || !body.cursor) break;
+    cursor = body.cursor;
+  }
+  const categories = new Map(
+    objects.filter((o) => o.type === 'CATEGORY' && isRecord(o.category_data)).map((o) => [String(o.id), String(isRecord(o.category_data) ? o.category_data.name ?? '' : '')]),
+  );
+  return objects
+    .filter((o) => o.type === 'ITEM' && o.is_deleted !== true && atLocation(o, location))
+    .flatMap((o) => {
+      const data = isRecord(o.item_data) ? o.item_data : {};
+      const named = [...records(data.categories).map((c) => String(c.id)), ...(isRecord(data.reporting_category) ? [String(data.reporting_category.id)] : [])]
+        .map((id) => categories.get(id) ?? '')
+        .filter(Boolean);
+      const variations = records(data.variations).filter((v) => v.is_deleted !== true && atLocation(v, location));
+      return variations.map((v) => {
+        const variation = isRecord(v.item_variation_data) ? String(v.item_variation_data.name ?? '') : '';
+        const name = String(data.name ?? '');
+        return { id: String(v.id), name: variations.length > 1 && variation ? `${name}, ${variation}` : name, categories: named };
+      });
+    });
+}
+
+async function storeCatalog(db: Client, store: string): Promise<CatalogItem[] | undefined> {
+  const row = (await db.execute({ sql: 'SELECT register, register_merchant_id, register_location_id FROM stores WHERE id = ?', args: [store] })).rows[0];
+  const merchant = row?.register_merchant_id;
+  if (!row || typeof merchant !== 'string') return undefined;
+  if (row.register === 'square') {
+    const token = await squareToken(db, merchant);
+    return token === undefined ? undefined : readSquareCatalog(token, row.register_location_id === null ? null : String(row.register_location_id));
+  }
+  if (row.register !== 'clover') return undefined;
+  const token = await cloverToken(db, merchant);
+  if (token === undefined) return undefined;
+  const { categories, items } = await cloverCatalog(token, merchant);
+  const named = new Map(categories.map((c) => [c.id, c.name]));
+  return items.map((i) => ({ id: i.id, name: i.name, categories: i.categoryIds.map((c) => named.get(c) ?? '').filter(Boolean) }));
+}
+
+const tidy = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+const namesAt = async (db: Client, org: string, store: string) =>
+  new Set(
+    (
+      await db.execute({
+        sql: "SELECT name FROM organization WHERE id = ?1 UNION ALL SELECT name FROM name_requests WHERE org_id = ?1 AND store_id = ?2 AND status = 'approved'",
+        args: [org, store],
+      })
+    ).rows.map((r) => tidy(String(r.name))),
+  );
+const isChecked = async (db: Client, org: string) => !(await db.execute({ sql: 'SELECT 1 FROM name_checks WHERE org_id = ?', args: [org] })).rows.length;
+
+type Matched = { state: string; items: CatalogItem[]; confirmed: Set<string> };
+async function matched(db: Client, org: string, store: string): Promise<Matched> {
+  if (!(await isChecked(db, org))) return { state: 'checking', items: [], confirmed: new Set() };
+  const catalog = await storeCatalog(db, store).catch(() => null);
+  if (catalog === undefined) return { state: 'unsynced', items: [], confirmed: new Set() };
+  if (catalog === null) return { state: 'unreadable', items: [], confirmed: new Set() };
+  const names = await namesAt(db, org, store);
+  const items = catalog.filter((i) => i.categories.some((c) => names.has(tidy(c))));
+  const confirmed = new Set(
+    (await db.execute({ sql: 'SELECT item_id FROM register_items WHERE store_id = ? AND org_id = ?', args: [store, org] })).rows.map((r) => String(r.item_id)),
+  );
+  return { state: 'ready', items, confirmed };
 }
 
 const isEmail = (v: unknown): v is string => typeof v === 'string' && v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
@@ -614,6 +732,7 @@ async function signUp(req: Request, path: string, db: Client, server: Server): P
                       AND NOT EXISTS (SELECT 1 FROM member m JOIN user u ON u.id = m.userId WHERE u.email = ?4)`,
               args: [org, business, now, email],
             },
+            { sql: 'INSERT OR IGNORE INTO name_checks (org_id, at) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM organization WHERE id = ?1)', args: [org, Date.now()] },
           ]),
       {
         sql: `INSERT INTO member (id, organizationId, userId, role, createdAt)
@@ -928,6 +1047,96 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (!(await db.execute({ sql: 'SELECT 1 FROM stores WHERE id = ?', args: [id] })).rows.length) return removed();
       const link = encodeURIComponent(makeLink(signing, id));
       return send({ clover: `/clover/connect?link=${link}`, square: `/square/connect?link=${link}` });
+    }
+    case 'GET :list/:id/matches': {
+      if (list !== 'stores' || !isKey(id)) break;
+      if (!(await db.execute({ sql: 'SELECT 1 FROM org_stores WHERE org_id = ? AND store_id = ?', args: [org, id] })).rows.length) return removed();
+      const m = await matched(db, org, id);
+      const asked = (
+        await db.execute({ sql: 'SELECT name, status FROM name_requests WHERE org_id = ? AND store_id = ? ORDER BY at DESC LIMIT 1', args: [org, id] })
+      ).rows[0];
+      return send({
+        state: m.state,
+        items: m.items.map((i) => ({ id: i.id, name: i.name, confirmed: m.confirmed.has(i.id) })),
+        asked: asked ? { name: String(asked.name), status: String(asked.status) } : null,
+      });
+    }
+    case 'POST :list/:id/matches': {
+      if (list !== 'stores' || !isKey(id)) break;
+      if (!(await db.execute({ sql: 'SELECT 1 FROM org_stores WHERE org_id = ? AND store_id = ?', args: [org, id] })).rows.length) return removed();
+      const picks = records(body.items);
+      if (!picks.length || picks.length > 200) return send({ error: INVALID }, 400);
+      const m = await matched(db, org, id);
+      if (m.state !== 'ready') return send({ error: 'This store’s products can’t be matched yet.' }, 409);
+      const open = new Map(m.items.filter((i) => !m.confirmed.has(i.id)).map((i) => [i.id, i]));
+      const own = new Map(
+        (await db.execute({ sql: 'SELECT id, name FROM products WHERE org_id = ?', args: [org] })).rows.map((r) => [String(r.id), String(r.name)]),
+      );
+      const byName = new Map([...own].map(([pid, name]) => [name.toLowerCase(), pid]));
+      const writes = [];
+      const now = Date.now();
+      for (const pick of picks) {
+        const item = typeof pick.itemId === 'string' ? open.get(pick.itemId) : undefined;
+        const { count } = pick;
+        if (!item || typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MAX_COUNT) return send({ error: INVALID }, 400);
+        open.delete(item.id);
+        let product = typeof pick.productId === 'string' && pick.productId ? pick.productId : '';
+        if (product && !own.has(product)) return send({ error: REMOVED }, 409);
+        if (!product) {
+          const name = item.name.trim().slice(0, MAX_NAME).trim() || 'Product';
+          product = byName.get(name.toLowerCase()) ?? crypto.randomUUID();
+          if (!own.has(product)) {
+            own.set(product, name);
+            byName.set(name.toLowerCase(), product);
+            writes.push({ sql: 'INSERT INTO products (id, name, org_id) VALUES (?1, ?2, ?3)', args: [product, name, org] });
+          }
+        }
+        writes.push(
+          { sql: 'INSERT INTO register_items (store_id, item_id, org_id, product_id, confirmed_at) VALUES (?1, ?2, ?3, ?4, ?5)', args: [id, item.id, org, product, now] },
+          { sql: 'INSERT INTO stock VALUES (?1, ?2, ?3) ON CONFLICT DO UPDATE SET count = ?3', args: [id, product, count] },
+        );
+      }
+      const done = await db.batch(writes, 'write').then(() => true, () => false);
+      return done ? send({ ok: true }) : send({ error: 'Someone confirmed some of these products already. The list is up to date now.' }, 409);
+    }
+    case 'POST :list/:id/name': {
+      if (list !== 'stores' || !isKey(id)) break;
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name || name.length > MAX_NAME) return send({ error: 'Enter the name the store uses for you, up to 100 characters.' }, 400);
+      const res = await db.execute({
+        sql: `INSERT INTO name_requests (id, org_id, store_id, name, status, at) SELECT ?1, ?2, ?3, ?4, 'waiting', ?5
+              WHERE EXISTS (SELECT 1 FROM org_stores WHERE org_id = ?2 AND store_id = ?3)
+                AND NOT EXISTS (SELECT 1 FROM name_requests WHERE org_id = ?2 AND store_id = ?3 AND status = 'waiting')`,
+        args: [crypto.randomUUID(), org, id, name, Date.now()],
+      });
+      return res.rowsAffected ? send({ ok: true }, 201) : send({ error: 'You already asked about this store. Brenden will look at it soon.' }, 409);
+    }
+    case 'GET names': {
+      if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
+      const [checks, asks] = await db.batch(
+        [
+          'SELECT c.org_id, o.name, c.at FROM name_checks c JOIN organization o ON o.id = c.org_id ORDER BY c.at',
+          "SELECT r.id, o.name AS org_name, s.name AS store, r.name, r.at FROM name_requests r JOIN organization o ON o.id = r.org_id JOIN stores s ON s.id = r.store_id WHERE r.status = 'waiting' ORDER BY r.at",
+        ],
+        'read',
+      );
+      return send([
+        ...checks.rows.map((r) => ({ id: `check:${String(r.org_id)}`, kind: 'check', business: String(r.name), store: '', name: String(r.name), at: Number(r.at) })),
+        ...asks.rows.map((r) => ({ id: `name:${String(r.id)}`, kind: 'name', business: String(r.org_name), store: String(r.store), name: String(r.name), at: Number(r.at) })),
+      ]);
+    }
+    case 'POST names/:id': {
+      if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
+      const { approve } = body;
+      const [kind, key, ...rest] = (id ?? '').split(':');
+      if (rest.length || !isKey(key) || typeof approve !== 'boolean' || (kind !== 'check' && kind !== 'name')) return send({ error: INVALID }, 400);
+      if (kind === 'check') {
+        if (!approve) return send({ error: INVALID }, 400);
+        await db.execute({ sql: 'DELETE FROM name_checks WHERE org_id = ?', args: [key] });
+      } else {
+        await db.execute({ sql: "UPDATE name_requests SET status = ? WHERE id = ? AND status = 'waiting'", args: [approve ? 'approved' : 'declined', key] });
+      }
+      return send({ ok: true });
     }
     // Every product with its count at one store; a product with no stock row counts 0.
     case 'GET :list/:id/stock': {
