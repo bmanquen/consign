@@ -535,10 +535,10 @@ async function matched(db: Client, org: string, store: string): Promise<Matched>
   if (catalog === undefined) return { state: 'unsynced', items: [], confirmed: new Map() };
   if (catalog === null) return { state: 'unreadable', items: [], confirmed: new Map() };
   const names = await namesAt(db, org, store);
-  const items = catalog.filter((i) => i.categories.some((c) => names.has(tidy(c))));
-  const confirmed = new Map(
-    (await db.execute({ sql: 'SELECT item_id, product_id FROM register_items WHERE store_id = ? AND org_id = ?', args: [store, org] })).rows.map((r) => [String(r.item_id), String(r.product_id)]),
-  );
+  const links = (await db.execute({ sql: 'SELECT item_id, product_id, org_id FROM register_items WHERE store_id = ?', args: [store] })).rows;
+  const taken = new Set(links.filter((r) => r.org_id !== org).map((r) => String(r.item_id)));
+  const items = catalog.filter((i) => !taken.has(i.id) && i.categories.some((c) => names.has(tidy(c))));
+  const confirmed = new Map(links.filter((r) => r.org_id === org).map((r) => [String(r.item_id), String(r.product_id)]));
   return { state: 'ready', items, confirmed };
 }
 
