@@ -394,7 +394,7 @@ component App
     refresh products
     refresh stock
     refresh nameQueue
-    if matches.state == "checking"
+    if matches.state == "checking" or (matches.asked.status == "waiting" and openMatches.length == 0 and doneMatches.length == 0)
       refresh matches
   action sendWaiting
     send synced = sendWaiting(code)
