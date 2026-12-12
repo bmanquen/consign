@@ -1559,6 +1559,48 @@ test('a product deleted after confirming frees its items, and confirming at two 
   }
 });
 
+test('a second item with a product’s name offers that product and its count, and one product takes one count', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [
+    { id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'eggs ', categories: ['Sunrise Farm'] },
+    { id: 'I3', name: 'Honey', categories: ['Sunrise Farm'] },
+    { id: 'I4', name: 'HONEY', categories: ['Sunrise Farm'] },
+  ]);
+  try {
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 7 }] }, farm)).status).toBe(200);
+    const eggs = String((await db.execute("SELECT id FROM products WHERE name = 'Eggs'")).rows[0].id);
+    const second = (await json('GET', '/stores/1/matches', undefined, farm)).items.find((i: { id: string }) => i.id === 'I2');
+    expect([second.productId, second.count]).toEqual([eggs, 7]);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I2', productId: second.productId, count: second.count }] }, farm)).status).toBe(200);
+    const twice = { items: [{ itemId: 'I3', productId: '', count: 2 }, { itemId: 'I4', productId: '', count: 5 }] };
+    expect((await call('POST', '/stores/1/matches', twice, farm)).status).toBe(400);
+    expect((await db.execute("SELECT count(*) AS n FROM products WHERE lower(name) = 'honey'")).rows[0].n).toBe(0);
+    const stock = await json('GET', '/stores/1/stock?ids=text', undefined, farm);
+    expect(stock.map((l: { name: string; count: number }) => [l.name, l.count])).toEqual([['Eggs', 7]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a confirm writes nothing when the store is removed while its catalog loads', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  const catalog = globalThis.fetch;
+  try {
+    globalThis.fetch = asFetch(async (url) => {
+      if (new URL(url).pathname.endsWith('/items')) await call('DELETE', '/stores/1', undefined, farm);
+      return catalog(url);
+    });
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 3 }] }, farm)).status).toBe(409);
+    const left = await db.batch(['SELECT count(*) AS n FROM products', 'SELECT count(*) AS n FROM register_items', 'SELECT count(*) AS n FROM stock'], 'read');
+    expect(left.map((r) => r.rows[0].n)).toEqual([0, 0, 0]);
+  } finally {
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
 test('a Square store matches its location’s items by category or reporting category, across pages, refreshing an expired token', async () => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
