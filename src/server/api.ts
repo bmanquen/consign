@@ -462,13 +462,12 @@ async function squareToken(db: Client, merchantId: string) {
 type CatalogItem = { id: string; name: string; categories: string[] };
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const records = (v: unknown) => (Array.isArray(v) ? v.filter(isRecord) : []);
-const atLocation = (o: Record<string, unknown>, location: string | null) => {
-  if (location === null) return true;
+const atLocation = (o: Record<string, unknown>, location: string) => {
   const ids = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
   return o.present_at_all_locations === false ? ids(o.present_at_location_ids).includes(location) : !ids(o.absent_at_location_ids).includes(location);
 };
 
-async function readSquareCatalog(token: string, location: string | null): Promise<CatalogItem[]> {
+async function readSquareCatalog(token: string, location: string): Promise<CatalogItem[]> {
   const objects: Record<string, unknown>[] = [];
   for (let cursor = ''; ; ) {
     const res = await fetch(`${squareHost()}/v2/catalog/list?${new URLSearchParams({ types: 'ITEM,CATEGORY', ...(cursor && { cursor }) })}`, {
@@ -507,8 +506,10 @@ async function storeCatalog(db: Client, store: string): Promise<CatalogItem[] | 
   const merchant = row?.register_merchant_id;
   if (!row || typeof merchant !== 'string') return undefined;
   if (row.register === 'square') {
+    const location = row.register_location_id;
+    if (typeof location !== 'string') return undefined;
     const token = await squareToken(db, merchant);
-    return token === undefined ? undefined : readSquareCatalog(token, row.register_location_id === null ? null : String(row.register_location_id));
+    return token === undefined ? undefined : readSquareCatalog(token, location);
   }
   if (row.register !== 'clover') return undefined;
   const token = await cloverToken(db, merchant);

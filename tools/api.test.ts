@@ -1681,6 +1681,10 @@ test('a Square store matches its location’s items by category or reporting cat
     await db.execute("UPDATE square_connections SET expires_at = '2020-01-01T00:00:00Z'");
     refresh = false;
     expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('unreadable');
+    refresh = true;
+    await db.execute('UPDATE stores SET register_location_id = NULL');
+    expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('unsynced');
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'V4', productId: '', count: 1 }] }, farm)).status).toBe(409);
   } finally {
     globalThis.fetch = realFetch;
   }
