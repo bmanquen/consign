@@ -922,9 +922,15 @@ test "a synced store's products are checked off and added with what's on the she
   clock data
   clock settle
   expect state stores.items.0.status == "synced"
+  fail fetch "http://127.0.0.1:8787"
   tap "open-store-Test Market"
   clock settle
   clock data
+  expect tree has "match-unreadable"
+  pass fetch "http://127.0.0.1:8787"
+  tap "match-retry"
+  clock data
+  clock settle
   expect tree has "match-list"
   expect text "match-add" == "Add 2 Products"
   tap "match-tick-I2"
