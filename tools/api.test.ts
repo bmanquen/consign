@@ -1629,6 +1629,18 @@ test('a confirm writes nothing when the store is removed while its catalog loads
   }
 });
 
+test('businesses from before the name check wait for the admin once, and an approval survives the next start', async () => {
+  await addVendor('Sunrise', 'farm@example.com');
+  await db.execute('DROP TABLE name_checks');
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  const waiting = await json('GET', '/names', undefined, await admin());
+  expect(waiting.map((w: { kind: string; business: string }) => [w.kind, w.business])).toEqual([['check', 'Sunrise']]);
+  expect((await call('POST', `/names/${encodeURIComponent(waiting[0].id)}`, { approve: true }, await admin())).status).toBe(200);
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  expect(await json('GET', '/names', undefined, await admin())).toEqual([]);
+});
+
 test('a Square store matches its location’s items by category or reporting category, across pages, refreshing an expired token', async () => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
   const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
