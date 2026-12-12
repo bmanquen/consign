@@ -1399,3 +1399,122 @@ test('someone added to a business while finishing a sign-up gets no empty busine
   await db.execute('DELETE FROM rate_limit');
   expect((await signUp('sam@farm.example', { business: 'Race Farm' })).status).toBe(200);
 });
+
+const cloverStore = async (orgs: string[], items: { id: string; name: string; categories: string[] }[]) => {
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  await addStore('Co-op');
+  await db.batch(
+    [
+      { sql: "INSERT INTO clover_connections VALUES ('M1', ?, ?, 0, 0, '1')", args: [await seal(TOKEN_ENCRYPTION_KEY, 'tok'), await seal(TOKEN_ENCRYPTION_KEY, '')] },
+      "UPDATE stores SET register = 'clover', register_merchant_id = 'M1' WHERE id = '1'",
+      ...orgs.map((o) => ({ sql: "INSERT INTO org_stores VALUES (?, '1')", args: [o] })),
+    ],
+    'write',
+  );
+  const categories = [...new Set(items.flatMap((i) => i.categories))];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: categories.map((name, n) => ({ id: `C${n}`, name })) });
+    if (u.pathname.endsWith('/items'))
+      return Response.json({ elements: items.map((i) => ({ id: i.id, name: i.name, categories: { elements: i.categories.map((c) => ({ id: `C${categories.indexOf(c)}` })) } })) });
+    return new Response(null, { status: 404 });
+  });
+  return () => (globalThis.fetch = realFetch);
+};
+const vendorToken = async (org: string, email: string) => {
+  await addVendor(org, email);
+  await db.execute('DELETE FROM rate_limit');
+  await setPassword(email);
+  return signIn(email);
+};
+const matchIds = async (token: string) => ((await json('GET', '/stores/1/matches', undefined, token)).items ?? []).map((i: { id: string }) => i.id);
+
+test('a vendor matches only register items whose category is its name, ignoring case and extra spaces', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  const [farmOrg, bakeryOrg] = ['Sunrise Farm', 'Sunrise Bakery'];
+  const restore = await cloverStore([farmOrg, bakeryOrg], [
+    { id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'Honey', categories: ['sunrise  farm', 'Other Co'] },
+    { id: 'I3', name: 'Bread', categories: ['Sunrise'] },
+    { id: 'I4', name: 'Jam', categories: [] },
+  ]);
+  try {
+    expect(await matchIds(farm)).toEqual(['I1', 'I2']);
+    expect(await matchIds(bakery)).toEqual([]);
+    expect((await call('GET', '/stores/1/matches', undefined, await vendorToken('Outsider', 'out@example.com'))).status).toBe(409);
+  } finally {
+    restore();
+  }
+});
+
+test('a business that signed up sees no matches until the admin checks its name once', async () => {
+  expect((await call('POST', '/signup/code', { email: 'new@example.com', business: 'Sunrise Farm' }, '')).status).toBe(200);
+  expect((await call('POST', '/signup', { email: 'new@example.com', business: 'Sunrise Farm', otp: mail['new@example.com'], password: PASSWORD }, '')).status).toBe(200);
+  const token = await signIn('new@example.com');
+  const org = String((await db.execute("SELECT id FROM organization WHERE name = 'Sunrise Farm'")).rows[0].id);
+  const restore = await cloverStore([org], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  try {
+    expect(await json('GET', '/stores/1/matches', undefined, token)).toEqual({ state: 'checking', items: [], asked: null });
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 3 }] }, token)).status).toBe(409);
+    expect((await call('GET', '/names', undefined, token)).status).toBe(403);
+    const waiting = await json('GET', '/names', undefined, await admin());
+    expect(waiting.map((w: { kind: string; business: string }) => [w.kind, w.business])).toEqual([['check', 'Sunrise Farm']]);
+    expect((await call('POST', `/names/${waiting[0].id}`, { approve: true }, token)).status).toBe(403);
+    expect((await call('POST', `/names/${waiting[0].id}`, { approve: true }, await admin())).status).toBe(200);
+    expect(await matchIds(token)).toEqual(['I1']);
+    expect(await json('GET', '/names', undefined, await admin())).toEqual([]);
+  } finally {
+    restore();
+  }
+});
+
+test('confirming matches adds or links products and sets their counts, once per item', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  await call('POST', '/products', { name: 'Free-range eggs' }, farm);
+  const eggs = String((await db.execute("SELECT id FROM products WHERE name = 'Free-range eggs'")).rows[0].id);
+  const restore = await cloverStore(['Sunrise Farm'], [
+    { id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'Honey', categories: ['Sunrise Farm'] },
+    { id: 'I3', name: 'Bread', categories: ['Other Co'] },
+  ]);
+  try {
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I3', productId: '', count: 1 }] }, farm)).status).toBe(400);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: 'nope', count: 1 }] }, farm)).status).toBe(409);
+    const confirm = { items: [{ itemId: 'I1', productId: eggs, count: 4 }, { itemId: 'I2', productId: '', count: 2 }] };
+    expect((await call('POST', '/stores/1/matches', confirm, farm)).status).toBe(200);
+    expect((await call('POST', '/stores/1/matches', confirm, farm)).status).toBe(400);
+    const stock = await json('GET', '/stores/1/stock?ids=text', undefined, farm);
+    expect(stock.map((l: { name: string; count: number }) => [l.name, l.count])).toEqual([['Free-range eggs', 4], ['Honey', 2]]);
+    const items = (await json('GET', '/stores/1/matches', undefined, farm)).items;
+    expect(items.map((i: { id: string; confirmed: boolean }) => [i.id, i.confirmed])).toEqual([['I1', true], ['I2', true]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a vendor not found at a store names itself there, and matches once the admin approves the name', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farms - Ann'] }]);
+  try {
+    expect(await matchIds(farm)).toEqual([]);
+    expect((await call('POST', '/stores/1/name', { name: 'Sunrise Farms - Ann' }, farm)).status).toBe(201);
+    expect((await call('POST', '/stores/1/name', { name: 'Again' }, farm)).status).toBe(409);
+    expect((await json('GET', '/stores/1/matches', undefined, farm)).asked).toEqual({ name: 'Sunrise Farms - Ann', status: 'waiting' });
+    expect(await matchIds(farm)).toEqual([]);
+    const [ask] = await json('GET', '/names', undefined, await admin());
+    expect([ask.kind, ask.business, ask.store, ask.name]).toEqual(['name', 'Sunrise Farm', 'Co-op', 'Sunrise Farms - Ann']);
+    expect((await call('POST', `/names/${ask.id}`, { approve: true }, await admin())).status).toBe(200);
+    expect(await matchIds(farm)).toEqual(['I1']);
+  } finally {
+    restore();
+  }
+});
+
+test('an unsynced store has nothing to match', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  await addStore('Corner');
+  await db.execute("INSERT INTO org_stores VALUES ('Sunrise Farm', '1')");
+  expect(await json('GET', '/stores/1/matches', undefined, farm)).toEqual({ state: 'unsynced', items: [], asked: null });
+});
