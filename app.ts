@@ -404,7 +404,7 @@ const sources: Sources = {
   },
   confirmMatches: ([code, store, items, products, counts]) =>
     post(code, `/stores/${encodeURIComponent(store)}/matches`, {
-      items: items.map((itemId, n) => ({ itemId, productId: products[n] ?? '', count: Number(counts[n] || 0) })),
+      items: items.map((itemId, n) => ({ itemId, productId: products[n] ?? '', count: counts[n] ? Number(counts[n]) : null })),
     }),
   askName: ([code, store, name]) => post(code, `/stores/${encodeURIComponent(store)}/name`, { name }),
   answerName: ([code, id, approve]) => post(code, `/names/${encodeURIComponent(id)}`, { approve }),
