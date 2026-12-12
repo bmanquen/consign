@@ -391,23 +391,6 @@ async function cloverAll(token: string, path: string): Promise<Json[]> {
   }
 }
 
-async function cloverCatalog(token: string, merchantId: string): Promise<Pick<Register, 'categories' | 'items'>> {
-  const m = `/v3/merchants/${merchantId}`;
-  const categories = await cloverAll(token, `${m}/categories`);
-  const items = await cloverAll(token, `${m}/items?expand=categories`);
-  return {
-    categories: categories.map((c) => ({ id: String(c.id), name: String(c.name ?? '') })),
-    items: items.map((i) => ({
-      id: String(i.id),
-      name: String(i.name ?? ''),
-      sku: String(i.sku ?? ''),
-      barcode: String(i.code ?? ''),
-      cents: Number(i.price ?? 0),
-      categoryIds: (i.categories?.elements ?? []).map((c: Json) => String(c.id)),
-    })),
-  };
-}
-
 // A Clover merchant's categories, items and the last `days` of sales.
 // shortcut: sales are paid orders' (`locked`) line items, less refunded ones; exchanges and discounts are left to sales sync.
 async function readClover(token: string, merchantId: string, days: number): Promise<Register> {
@@ -428,6 +411,23 @@ async function readClover(token: string, merchantId: string, days: number): Prom
             return { orderId: o.id, at: o.createdTime, itemId: l.item?.id ?? '', name: l.name ?? '', qty, cents: Math.round((l.price ?? 0) * qty) };
           }),
       ),
+  };
+}
+
+async function cloverCatalog(token: string, merchantId: string): Promise<Pick<Register, 'categories' | 'items'>> {
+  const m = `/v3/merchants/${merchantId}`;
+  const categories = await cloverAll(token, `${m}/categories`);
+  const items = await cloverAll(token, `${m}/items?expand=categories`);
+  return {
+    categories: categories.map((c) => ({ id: String(c.id), name: String(c.name ?? '') })),
+    items: items.map((i) => ({
+      id: String(i.id),
+      name: String(i.name ?? ''),
+      sku: String(i.sku ?? ''),
+      barcode: String(i.code ?? ''),
+      cents: Number(i.price ?? 0),
+      categoryIds: (i.categories?.elements ?? []).map((c: Json) => String(c.id)),
+    })),
   };
 }
 
@@ -528,16 +528,16 @@ const namesAt = async (db: Client, org: string, store: string) =>
   );
 const isChecked = async (db: Client, org: string) => !(await db.execute({ sql: 'SELECT 1 FROM name_checks WHERE org_id = ?', args: [org] })).rows.length;
 
-type Matched = { state: string; items: CatalogItem[]; confirmed: Set<string> };
+type Matched = { state: string; items: CatalogItem[]; confirmed: Map<string, string> };
 async function matched(db: Client, org: string, store: string): Promise<Matched> {
-  if (!(await isChecked(db, org))) return { state: 'checking', items: [], confirmed: new Set() };
+  if (!(await isChecked(db, org))) return { state: 'checking', items: [], confirmed: new Map() };
   const catalog = await storeCatalog(db, store).catch(() => null);
-  if (catalog === undefined) return { state: 'unsynced', items: [], confirmed: new Set() };
-  if (catalog === null) return { state: 'unreadable', items: [], confirmed: new Set() };
+  if (catalog === undefined) return { state: 'unsynced', items: [], confirmed: new Map() };
+  if (catalog === null) return { state: 'unreadable', items: [], confirmed: new Map() };
   const names = await namesAt(db, org, store);
   const items = catalog.filter((i) => i.categories.some((c) => names.has(tidy(c))));
-  const confirmed = new Set(
-    (await db.execute({ sql: 'SELECT item_id FROM register_items WHERE store_id = ? AND org_id = ?', args: [store, org] })).rows.map((r) => String(r.item_id)),
+  const confirmed = new Map(
+    (await db.execute({ sql: 'SELECT item_id, product_id FROM register_items WHERE store_id = ? AND org_id = ?', args: [store, org] })).rows.map((r) => [String(r.item_id), String(r.product_id)]),
   );
   return { state: 'ready', items, confirmed };
 }
@@ -1055,9 +1055,16 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const asked = (
         await db.execute({ sql: 'SELECT name, status FROM name_requests WHERE org_id = ? AND store_id = ? ORDER BY at DESC LIMIT 1', args: [org, id] })
       ).rows[0];
+      const counted = (
+        await db.execute({ sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? WHERE p.org_id = ?', args: [id, org] })
+      ).rows.map((r) => ({ id: String(r.id), name: String(r.name), count: Number(r.count) }));
+      const linked = new Set(m.confirmed.values());
       return send({
         state: m.state,
-        items: m.items.map((i) => ({ id: i.id, name: i.name, confirmed: m.confirmed.has(i.id) })),
+        items: m.items.map((i) => {
+          const product = counted.find((p) => p.id === m.confirmed.get(i.id)) ?? counted.find((p) => !linked.has(p.id) && p.name.toLowerCase() === i.name.trim().toLowerCase());
+          return { id: i.id, name: i.name, confirmed: m.confirmed.has(i.id), productId: product?.id ?? '', count: product?.count ?? 0 };
+        }),
         asked: asked ? { name: String(asked.name), status: String(asked.status) } : null,
       });
     }
@@ -1121,14 +1128,14 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         'read',
       );
       return send([
-        ...checks.rows.map((r) => ({ id: `check:${String(r.org_id)}`, kind: 'check', business: String(r.name), store: '', name: String(r.name), at: Number(r.at) })),
-        ...asks.rows.map((r) => ({ id: `name:${String(r.id)}`, kind: 'name', business: String(r.org_name), store: String(r.store), name: String(r.name), at: Number(r.at) })),
+        ...checks.rows.map((r) => ({ id: `check.${String(r.org_id)}`, kind: 'check', business: String(r.name), store: '', name: String(r.name), at: Number(r.at) })),
+        ...asks.rows.map((r) => ({ id: `name.${String(r.id)}`, kind: 'name', business: String(r.org_name), store: String(r.store), name: String(r.name), at: Number(r.at) })),
       ]);
     }
     case 'POST names/:id': {
       if (!who.admin) return send({ error: ADMIN_QUEUE }, 403);
       const { approve } = body;
-      const [kind, key, ...rest] = (id ?? '').split(':');
+      const [kind, key, ...rest] = (id ?? '').split('.');
       if (rest.length || !isKey(key) || typeof approve !== 'boolean' || (kind !== 'check' && kind !== 'name')) return send({ error: INVALID }, 400);
       if (kind === 'check') {
         if (!approve) return send({ error: INVALID }, 400);

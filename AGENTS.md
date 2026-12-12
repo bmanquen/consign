@@ -55,7 +55,7 @@ and the database client `server.ts` uses from npm.
   `Authorization: Bearer <session token or team code>`.
 - `bun exact.mjs web`: the app on 127.0.0.1:8765.
 - `bun exact.mjs test web` / `verify`: the tests, on a scratch database where admin@example.com signs in with
-  `test-password`, emailed codes are 123456, `/join/test-invite` joins Off By One, and the old team code is `test-code`
+  `test-password`, emailed codes are 123456, `/join/test-invite` joins Off By One, Test Market is a synced Clover store whose House Blend and Cold Brew carry Off By One's name (a stubbed catalog), and the old team code is `test-code`
   (stop `server.ts` first).
 - `bun test tools/`: the API on its own, on an in-memory database (`tools/` never makes Exact's build stale).
 - `npx tsc --noEmit`, `npx tsc --noEmit -p tools` (the API tests, with Bun's types) and `npx expo lint .`: the typecheck and lint. Exact type-checks `app.ts` on
