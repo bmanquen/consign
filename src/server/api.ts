@@ -1032,6 +1032,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
               ]
             : []),
           { sql: `DELETE FROM ${list} WHERE id = ?2${gone}`, args: [org, id] },
+          ...(list === 'products' ? [{ sql: 'DELETE FROM register_items WHERE org_id = ?1 AND product_id = ?2 AND NOT EXISTS (SELECT 1 FROM products WHERE id = ?2)', args: [org, id] }] : []),
           // Keeps the highest number deleted, so an old build's add never takes it again.
           { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?2) ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },
           { sql: `DELETE FROM stock WHERE ${list === 'stores' ? 'store_id' : 'product_id'} = ?1 AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1)`, args: [id] },
@@ -1076,10 +1077,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const m = await matched(db, org, id);
       if (m.state !== 'ready') return send({ error: 'This store’s products can’t be matched yet.' }, 409);
       const open = new Map(m.items.filter((i) => !m.confirmed.has(i.id)).map((i) => [i.id, i]));
-      const own = new Map(
-        (await db.execute({ sql: 'SELECT id, name FROM products WHERE org_id = ?', args: [org] })).rows.map((r) => [String(r.id), String(r.name)]),
-      );
-      const byName = new Map([...own].map(([pid, name]) => [name.toLowerCase(), pid]));
+      const own = new Set((await db.execute({ sql: 'SELECT id FROM products WHERE org_id = ?', args: [org] })).rows.map((r) => String(r.id)));
       const writes = [];
       const now = Date.now();
       for (const pick of picks) {
@@ -1087,20 +1085,24 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         const { count } = pick;
         if (!item || typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MAX_COUNT) return send({ error: INVALID }, 400);
         open.delete(item.id);
-        let product = typeof pick.productId === 'string' && pick.productId ? pick.productId : '';
-        if (product && !own.has(product)) return send({ error: REMOVED }, 409);
-        if (!product) {
-          const name = item.name.trim().slice(0, MAX_NAME).trim() || 'Product';
-          product = byName.get(name.toLowerCase()) ?? crypto.randomUUID();
-          if (!own.has(product)) {
-            own.set(product, name);
-            byName.set(name.toLowerCase(), product);
-            writes.push({ sql: 'INSERT INTO products (id, name, org_id) VALUES (?1, ?2, ?3)', args: [product, name, org] });
-          }
-        }
+        const chosen = typeof pick.productId === 'string' ? pick.productId : '';
+        if (chosen && !own.has(chosen)) return send({ error: REMOVED }, 409);
+        const name = item.name.trim().slice(0, MAX_NAME).trim() || 'Product';
+        const product = chosen
+          ? '(SELECT id FROM products WHERE id = ?4 AND org_id = ?3)'
+          : '(SELECT id FROM products WHERE org_id = ?3 AND lower(name) = lower(?4) ORDER BY id LIMIT 1)';
+        const key = chosen || name;
         writes.push(
-          { sql: 'INSERT INTO register_items (store_id, item_id, org_id, product_id, confirmed_at) VALUES (?1, ?2, ?3, ?4, ?5)', args: [id, item.id, org, product, now] },
-          { sql: 'INSERT INTO stock VALUES (?1, ?2, ?3) ON CONFLICT DO UPDATE SET count = ?3', args: [id, product, count] },
+          ...(chosen
+            ? []
+            : [
+                {
+                  sql: 'INSERT INTO products (id, name, org_id) SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM products WHERE org_id = ?3 AND lower(name) = lower(?2))',
+                  args: [crypto.randomUUID(), name, org],
+                },
+              ]),
+          { sql: `INSERT INTO register_items (store_id, item_id, org_id, product_id, confirmed_at) SELECT ?1, ?2, ?3, ${product}, ?5`, args: [id, item.id, org, key, now] },
+          { sql: `INSERT INTO stock SELECT ?1, ${product}, ?2 WHERE 1 ON CONFLICT DO UPDATE SET count = excluded.count`, args: [id, count, org, key] },
         );
       }
       const done = await db.batch(writes, 'write').then(() => true, () => false);

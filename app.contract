@@ -287,7 +287,7 @@ component App
   mutation nameAnswered as shape Reply refreshes nameQueue
   derive openMatches = matches.store == storeId ? matches.items.filter(i => not i.confirmed) : []
   derive doneMatches = matches.store == storeId ? matches.items.filter(i => i.confirmed) : []
-  derive ticked = openMatches.filter(i => chosen(matchSkipped, i.id, "") != "skip")
+  derive ticked = openMatches.filter(i => chosen(matchSkipped, `${storeId}/${i.id}`, "") != "skip")
   resource page = exactPage() as shape Page
   derive android = page.platform == "android"
   resource stores = loadStores(code) as shape Names else empty()
@@ -483,14 +483,14 @@ component App
   action goBack
     nav = back(nav)
   action tickMatch(id: string, on: bool)
-    matchSkipped = choose(matchSkipped, id, on ? "" : "skip")
+    matchSkipped = choose(matchSkipped, `${storeId}/${id}`, on ? "" : "skip")
   action pickProduct(id: string, product: string)
-    matchProducts = choose(matchProducts, id, product)
+    matchProducts = choose(matchProducts, `${storeId}/${id}`, product)
   action editMatchCount(id: string, v: string)
-    matchCounts = choose(matchCounts, id, v.split("").filter(c => "0123456789".includes(c)).join(""))
+    matchCounts = choose(matchCounts, `${storeId}/${id}`, v.split("").filter(c => "0123456789".includes(c)).join(""))
   action confirmMatches
     if ticked.length > 0 and not pending(confirmed)
-      send confirmed = confirmMatches(code, storeId, ticked.map(i => i.id), ticked.map(i => chosen(matchProducts, i.id, i.productId)), ticked.map(i => chosen(matchCounts, i.id, `${i.count}`)))
+      send confirmed = confirmMatches(code, storeId, ticked.map(i => i.id), ticked.map(i => chosen(matchProducts, `${storeId}/${i.id}`, i.productId)), ticked.map(i => chosen(matchCounts, `${storeId}/${i.id}`, `${i.count}`)))
   action afterConfirm
     if replyError(confirmed) == ""
       matchProducts = []
@@ -621,6 +621,10 @@ component App
   // Ends the session on the server and forgets it on this device; the sign-in screen shows again.
   action signOut
     send cleared = clearDevice(code)
+    matchProducts = []
+    matchCounts = []
+    matchSkipped = []
+    theirName = ""
     code = ""
     email = ""
     nav = open(open(nav, "/stores"), "/")
@@ -986,16 +990,16 @@ component App
                               text `${openMatches.length} of Your Products Found`
                             for i in openMatches key=i.id
                               row testId=`match-${i.id}` flex-wrap="wrap" gap=8 align-items="center"
-                                input type="checkbox" checked=(chosen(matchSkipped, i.id, "") != "skip") change=tickMatch(i.id) aria-label=`Add ${i.name}` testId=`match-tick-${i.id}`
+                                input type="checkbox" checked=(chosen(matchSkipped, `${storeId}/${i.id}`, "") != "skip") change=tickMatch(i.id) aria-label=`Add ${i.name}` testId=`match-tick-${i.id}`
                                 column flex="1 1 10rem" min-width=0 gap=4
                                   text i.name font="-exact-headline" overflow-wrap="break-word"
-                                  select value=chosen(matchProducts, i.id, i.productId) change=pickProduct(i.id) aria-label=`${i.name} is` testId=`match-product-${i.id}`
+                                  select value=chosen(matchProducts, `${storeId}/${i.id}`, i.productId) change=pickProduct(i.id) aria-label=`${i.name} is` testId=`match-product-${i.id}`
                                     option "New product" value=""
                                     for p in products.items key=p.id
                                       option `Your ${p.name}` value=p.id
                                 column flex-shrink=0 align-items="flex-end" gap=2
                                   text "On shelf" font="-exact-footnote" color="-exact-secondary-label"
-                                  input inputmode="numeric" maxlength=7 value=chosen(matchCounts, i.id, `${i.count}`) input=editMatchCount(i.id) aria-label=`${i.name} on shelf` testId=`match-count-${i.id}` width="4.5rem" min-height=44
+                                  input inputmode="numeric" maxlength=7 value=chosen(matchCounts, `${storeId}/${i.id}`, `${i.count}`) input=editMatchCount(i.id) aria-label=`${i.name} on shelf` testId=`match-count-${i.id}` width="4.5rem" min-height=44
                             if not pending(confirmed) and replyError(confirmed) != ""
                               text replyError(confirmed) role="alert" color="-exact-system-red" testId="match-error"
                             row

@@ -931,6 +931,7 @@ test "a synced store's products are checked off and added with what's on the she
   expect text "match-add" == "Add 1 Product"
   type "match-count-I1" "12 bags"
   expect state matchCounts.0.value == "12"
+  expect state matchCounts.0.key == "test-market/I1"
   tap "match-add"
   clock data
   clock settle
