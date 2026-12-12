@@ -372,6 +372,42 @@ const sources: Sources = {
     const body = (await read(code, `/request-names?q=${encodeURIComponent(query)}`)) ?? [];
     return { query, names: body.map((h) => ({ name: String(field(h, 'name') ?? ''), connected: field(h, 'connected') === true })) };
   },
+  loadMatches: async ([code, store]) => {
+    const none = { store, state: '', items: [], asked: { name: '', status: '' }, counts: [] };
+    if (code === '' || store === '') return none;
+    const res = await request(code, `/stores/${encodeURIComponent(store)}/matches`);
+    if (res.status === 401 || res.status === 409) return none;
+    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+    const body: unknown = await res.json();
+    const text = (v: unknown, key: string) => String(field(v, key) ?? '');
+    const items = field(body, 'items');
+    const asked = field(body, 'asked');
+    const counts = field(body, 'counts');
+    return {
+      store,
+      state: text(body, 'state'),
+      items: (Array.isArray(items) ? items : []).map((i) => ({
+        id: text(i, 'id'),
+        name: text(i, 'name'),
+        confirmed: field(i, 'confirmed') === true,
+        productId: text(i, 'productId'),
+        count: Number(field(i, 'count') ?? 0),
+      })),
+      asked: { name: text(asked, 'name'), status: text(asked, 'status') },
+      counts: (Array.isArray(counts) ? counts : []).map((c) => ({ key: text(c, 'productId'), value: text(c, 'count') })),
+    };
+  },
+  loadNames: async ([code]) => {
+    if (code === '') return [];
+    const text = (v: unknown, key: string) => String(field(v, key) ?? '');
+    return ((await read(code, '/names')) ?? []).map((n) => ({ id: text(n, 'id'), kind: text(n, 'kind'), business: text(n, 'business'), store: text(n, 'store'), name: text(n, 'name') }));
+  },
+  confirmMatches: ([code, store, items, products, counts]) =>
+    post(code, `/stores/${encodeURIComponent(store)}/matches`, {
+      items: items.map((itemId, n) => ({ itemId, productId: products[n] ?? '', count: counts[n] ? Number(counts[n]) : null })),
+    }),
+  askName: ([code, store, name]) => post(code, `/stores/${encodeURIComponent(store)}/name`, { name }),
+  answerName: ([code, id, approve]) => post(code, `/names/${encodeURIComponent(id)}`, { approve }),
   sendRequest: ([code, store, ownerName, ownerEmail, ownerPhone, register]) => post(code, '/requests', { store, ownerName, ownerEmail, ownerPhone, register }),
   answerRequest: ([code, id, status, reason]) => post(code, `/queue/${encodeURIComponent(id)}`, { status, reason }),
   copyText: async ([text]) => {
