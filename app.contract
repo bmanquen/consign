@@ -390,7 +390,6 @@ component App
     refresh stores
     refresh products
     refresh stock
-    refresh matches
     refresh nameQueue
   action sendWaiting
     send synced = sendWaiting(code)

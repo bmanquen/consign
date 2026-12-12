@@ -1523,3 +1523,19 @@ test('an unsynced store has nothing to match', async () => {
   await db.execute("INSERT INTO org_stores VALUES ('Sunrise Farm', '1')");
   expect(await json('GET', '/stores/1/matches', undefined, farm)).toEqual({ state: 'unsynced', items: [], asked: null });
 });
+
+test('an item another vendor already confirmed leaves every other vendor’s list', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  const restore = await cloverStore(['Sunrise Farm', 'Sunrise Bakery'], [
+    { id: 'I1', name: 'Loaf', categories: ['Sunrise Farm', 'Sunrise Bakery'] },
+    { id: 'I2', name: 'Bun', categories: ['Sunrise Bakery'] },
+  ]);
+  try {
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    expect(await matchIds(bakery)).toEqual(['I2']);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I2', productId: '', count: 1 }] }, bakery)).status).toBe(200);
+  } finally {
+    restore();
+  }
+});
