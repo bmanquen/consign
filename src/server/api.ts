@@ -519,6 +519,7 @@ async function storeCatalog(db: Client, store: string): Promise<CatalogItem[] | 
 }
 
 const tidy = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+const sqlLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const namesAt = async (db: Client, org: string, store: string) =>
   new Set(
     (
@@ -1064,7 +1065,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send({
         state: m.state,
         items: m.items.map((i) => {
-          const product = counted.find((p) => p.id === m.confirmed.get(i.id)) ?? counted.find((p) => p.name.toLowerCase() === i.name.trim().slice(0, MAX_NAME).trim().toLowerCase());
+          const product = counted.find((p) => p.id === m.confirmed.get(i.id)) ?? counted.find((p) => sqlLower(p.name) === sqlLower(i.name.trim()));
           return { id: i.id, name: i.name, confirmed: m.confirmed.has(i.id), productId: product?.id ?? '', count: product?.count ?? 0 };
         }),
         asked: asked ? { name: String(asked.name), status: String(asked.status) } : null,
@@ -1079,7 +1080,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const m = await matched(db, org, id);
       if (m.state !== 'ready') return send({ error: 'This store’s products can’t be matched yet.' }, 409);
       const open = new Map(m.items.filter((i) => !m.confirmed.has(i.id)).map((i) => [i.id, i]));
-      const own = (await db.execute({ sql: 'SELECT id, name FROM products WHERE org_id = ?', args: [org] })).rows.map((r) => ({ id: String(r.id), name: String(r.name).toLowerCase() }));
+      const own = (await db.execute({ sql: 'SELECT id, name FROM products WHERE org_id = ? ORDER BY id', args: [org] })).rows.map((r) => ({ id: String(r.id), name: sqlLower(String(r.name)) }));
       const counts = new Map<string, number>();
       const writes = [];
       const now = Date.now();
@@ -1091,8 +1092,9 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
         open.delete(item.id);
         const chosen = typeof pick.productId === 'string' ? pick.productId : '';
         if (chosen && !own.some((p) => p.id === chosen)) return send({ error: REMOVED }, 409);
-        const name = item.name.trim().slice(0, MAX_NAME).trim() || 'Product';
-        const target = chosen || own.find((p) => p.name === name.toLowerCase())?.id || `new/${name.toLowerCase()}`;
+        const name = item.name.trim() || 'Product';
+        if (!chosen && name.length > MAX_NAME) return send({ error: `Pick a product for “${name.slice(0, 40).trim()}…”. Its name is too long to add as a new product.` }, 400);
+        const target = chosen || own.find((p) => p.name === sqlLower(name))?.id || `new/${sqlLower(name)}`;
         if ((counts.get(target) ?? count) !== count) return send({ error: 'Two of these items go to the same product with different counts. Give them the same count.' }, 400);
         counts.set(target, count);
         const product = chosen

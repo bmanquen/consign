@@ -1585,6 +1585,31 @@ test('a second item with a product’s name offers that product and its count, a
   }
 });
 
+test('a confirm finds products by name as the database does, and a name too long to keep needs a product picked', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const long = 'a'.repeat(100);
+  const restore = await cloverStore(['Sunrise Farm'], [
+    { id: 'I1', name: 'CAFÉ', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'Latte', categories: ['Sunrise Farm'] },
+    { id: 'I3', name: `${long} small`, categories: ['Sunrise Farm'] },
+    { id: 'I4', name: `${long} large`, categories: ['Sunrise Farm'] },
+  ]);
+  try {
+    await call('POST', '/products', { name: 'Café' }, farm);
+    await call('POST', '/products', { name: 'CAFÉ' }, farm);
+    const upper = String((await db.execute("SELECT id FROM products WHERE name = 'CAFÉ'")).rows[0].id);
+    const items = (await json('GET', '/stores/1/matches', undefined, farm)).items;
+    expect(items.map((i: { id: string; productId: string }) => [i.id, i.productId])).toEqual([['I1', upper], ['I2', ''], ['I3', ''], ['I4', '']]);
+    const clash = { items: [{ itemId: 'I1', productId: '', count: 2 }, { itemId: 'I2', productId: upper, count: 5 }] };
+    expect((await call('POST', '/stores/1/matches', clash, farm)).status).toBe(400);
+    const both = { items: [{ itemId: 'I3', productId: '', count: 3 }, { itemId: 'I4', productId: '', count: 3 }] };
+    expect((await call('POST', '/stores/1/matches', both, farm)).status).toBe(400);
+    expect((await db.execute('SELECT count(*) AS n FROM register_items')).rows[0].n).toBe(0);
+  } finally {
+    restore();
+  }
+});
+
 test('a confirm writes nothing when the store is removed while its catalog loads', async () => {
   const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
   const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
