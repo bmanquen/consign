@@ -5,8 +5,10 @@ import type { Client } from '@libsql/client/web';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Auth } from './auth';
 import { OFF_BY_ONE } from './db';
+import { seal, tokenEncryptionKey, unseal } from './tokens';
 
 const MAX_COUNT = 1_000_000;
+const MAX_NAME = 100;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
 const LOW = 3;
 const isId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
@@ -152,8 +154,8 @@ const stateCookie = (req: Request, name: string) => {
 // Square OAuth: /square/connect?link=… is the approve link, /square/callback its Redirect URL. No team code,
 // because the store owner opens them.
 async function square(req: Request, path: string, db: Client, signing: string): Promise<Response> {
-  const [appId, secret] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET];
-  if (!appId || !secret) return page('Square isn’t set up on this server yet.', 500);
+  const [appId, secret, key] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET, tokenEncryptionKey()];
+  if (!appId || !secret || !key) return page('Square isn’t set up on this server yet.', 500);
   const host = process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
   const q = new URL(req.url).searchParams;
   if (path === '/square/connect') {
@@ -181,20 +183,82 @@ async function square(req: Request, path: string, db: Client, signing: string): 
       body: JSON.stringify({ client_id: appId, client_secret: secret, code, grant_type: 'authorization_code' }),
     });
     const t: Record<string, unknown> = await res.json().catch(() => ({}));
-    const fields = [t.merchant_id, t.access_token, t.refresh_token, t.expires_at];
-    if (!res.ok || !fields.every((f): f is string => typeof f === 'string' && !!f)) return failed();
-    // Approving again replaces the tokens.
-    await db.batch(
-      [
+    const { merchant_id: merchant, access_token: access, refresh_token: refresh, expires_at: expires } = t;
+    if (!res.ok || !isKey(merchant) || !isText(access) || !isText(refresh) || !isText(expires)) return failed();
+    const listed = await fetch(`${host}/v2/locations`, { headers: { authorization: `Bearer ${access}` } });
+    const body: Record<string, unknown> = await listed.json().catch(() => ({}));
+    if (!listed.ok || !Array.isArray(body.locations)) return failed();
+    const open = body.locations.filter((l): l is SquareLocation => isSquareLocation(l) && l.status === 'ACTIVE');
+    const [sealedAccess, sealedRefresh] = [await seal(key, access), await seal(key, refresh)];
+    const tx = await db.transaction('write');
+    try {
+      const placed = new Map(
+        (await tx.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ? AND register_location_id IS NOT NULL", args: [merchant] })).rows.map((r) => [String(r.location), String(r.id)]),
+      );
+      const stores = (await tx.execute('SELECT id, name, register FROM stores')).rows.map((r) => ({ id: String(r.id), name: String(r.name), register: r.register }));
+      const target = stores.find((s) => s.id === store);
+      if (!target) return expired();
+      const named = target.name;
+      const orphans = [...placed.values()].includes(store)
+        ? new Set<string>()
+        : new Set(
+            (
+              await tx.execute({
+                sql: "SELECT id FROM stores s WHERE register = 'square' AND register_merchant_id = ?1 AND id != ?2 AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = s.id)",
+                args: [merchant, store],
+              })
+            ).rows.map((r) => String(r.id)),
+          );
+      const free = open.filter((l) => {
+        const at = placed.get(l.id) ?? store;
+        return at === store || orphans.has(at);
+      });
+      const own =
+        free.find((l) => placed.get(l.id) === store) ??
+        free.find((l) => l.name === named) ??
+        free.find((l) => sameName(l.name, named)) ??
+        free.find((l) => !placed.has(l.id)) ??
+        free[0];
+      if (!own) return page('This Square account has no open location left for this store, so nothing was connected. Ask Consign for help.', 409, clear);
+      const replaced = placed.get(own.id);
+      const emptied = replaced && replaced !== store ? [replaced] : [];
+      const taken = new Set(stores.map((s) => s.name.trim().toLowerCase()));
+      const added = open
+        .filter((l) => l !== own && !placed.has(l.id))
+        .map((l) => {
+          const base = l.name.trim();
+          let name = base.slice(0, MAX_NAME).trim();
+          for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base.slice(0, MAX_NAME - ` ${n}`.length).trim()} ${n}`;
+          taken.add(name.toLowerCase());
+          return { location: l.id, store: crypto.randomUUID(), name };
+        });
+      await tx.batch([
         {
           sql: `INSERT INTO square_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                 ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = ?6`,
-          args: [...fields, Date.now(), store],
+          args: [merchant, sealedAccess, sealedRefresh, expires, Date.now(), store],
         },
+        ...emptied.flatMap((id) => [
+          { sql: 'UPDATE store_requests SET store_id = ?2 WHERE store_id = ?1', args: [id, store] },
+          { sql: 'DELETE FROM stock WHERE store_id = ?', args: [id] },
+          { sql: 'DELETE FROM store_aliases WHERE store_id = ?', args: [id] },
+          { sql: 'DELETE FROM stores WHERE id = ?', args: [id] },
+          {
+            sql: "INSERT INTO retired SELECT 'stores', CAST(?1 AS INTEGER) WHERE ?1 NOT GLOB '*[^0-9]*' ON CONFLICT DO UPDATE SET n = max(n, excluded.n)",
+            args: [id],
+          },
+        ]),
+        { sql: "UPDATE stores SET register = 'square', register_merchant_id = ?2, register_location_id = ?1 WHERE id = ?3", args: [own.id, merchant, store] },
+        ...added.map((a) => ({
+          sql: "INSERT INTO stores (id, name, register, register_merchant_id, register_location_id) VALUES (?3, ?4, 'square', ?2, ?1)",
+          args: [a.location, merchant, a.store, a.name],
+        })),
         ...answerRequests(store),
-      ],
-      'write',
-    );
+      ]);
+      await tx.commit();
+    } finally {
+      tx.close();
+    }
   } catch {
     return failed();
   }
@@ -210,6 +274,12 @@ export type Register = {
   sales: { orderId: string; at: number; itemId: string; name: string; qty: number; cents: number }[];
 };
 
+type SquareLocation = { id: string; name: string; status: string };
+const isText = (v: unknown): v is string => typeof v === 'string' && !!v;
+const isSquareLocation = (l: unknown): l is SquareLocation =>
+  typeof l === 'object' && l !== null && 'id' in l && isKey(l.id) && 'name' in l && isText(l.name) && !!l.name.trim() && 'status' in l && typeof l.status === 'string';
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
 const cloverHosts = () =>
   process.env.CLOVER_ENV === 'sandbox'
     ? { www: 'https://sandbox.dev.clover.com', api: 'https://apisandbox.dev.clover.com' }
@@ -217,15 +287,24 @@ const cloverHosts = () =>
 type CloverToken = { access_token: string; refresh_token: string; access_token_expiration: number };
 const isCloverToken = (t: Record<string, unknown>): t is CloverToken =>
   typeof t.access_token === 'string' && !!t.access_token && typeof t.refresh_token === 'string' && !!t.refresh_token && Number.isSafeInteger(t.access_token_expiration);
-const saveClover = (db: Client, merchantId: string, t: CloverToken, store: string | null = null) =>
+const saveClover = async (db: Client, key: string, merchantId: string, t: CloverToken, store: string | null = null) =>
   db.batch(
     [
       {
         sql: `INSERT INTO clover_connections (merchant_id, access_token, refresh_token, expires_at, connected_at, store_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
               ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5, store_id = coalesce(?6, store_id)`,
-        args: [merchantId, t.access_token, t.refresh_token, t.access_token_expiration, Date.now(), store],
+        args: [merchantId, await seal(key, t.access_token), await seal(key, t.refresh_token), t.access_token_expiration, Date.now(), store],
       },
-      ...(store === null ? [] : answerRequests(store)),
+      ...(store === null
+        ? []
+        : [
+            {
+              sql: `UPDATE stores SET register = CASE WHEN id = ?2 THEN 'clover' END, register_merchant_id = CASE WHEN id = ?2 THEN ?1 END, register_location_id = NULL
+                    WHERE id = ?2 OR (register = 'clover' AND register_merchant_id = ?1)`,
+              args: [merchantId, store],
+            },
+            ...answerRequests(store),
+          ]),
     ],
     'write',
   );
@@ -243,8 +322,8 @@ const cloverPost = async (path: string, body: Record<string, string>) => {
 // and /clover/callback its Site URL. No team code, because the store owner opens them. Read-only is set on the
 // Clover app itself (Merchant, Inventory and Orders: Read), not in this link.
 async function clover(req: Request, path: string, db: Client, signing: string): Promise<Response> {
-  const [appId, secret] = [process.env.CLOVER_APP_ID, process.env.CLOVER_APP_SECRET];
-  if (!appId || !secret) return page('Clover isn’t set up on this server yet.', 500);
+  const [appId, secret, key] = [process.env.CLOVER_APP_ID, process.env.CLOVER_APP_SECRET, tokenEncryptionKey()];
+  if (!appId || !secret || !key) return page('Clover isn’t set up on this server yet.', 500);
   const q = new URL(req.url).searchParams;
   if (path === '/clover/connect') {
     const link = q.get('link');
@@ -270,7 +349,7 @@ async function clover(req: Request, path: string, db: Client, signing: string): 
     const m = await fetch(`${cloverHosts().api}/v3/merchants/${merchantId}`, { headers: { authorization: `Bearer ${t.access_token}` } });
     if (!m.ok) return failed();
     // Approving again replaces the tokens.
-    await saveClover(db, merchantId, t, store);
+    await saveClover(db, key, merchantId, t, store);
   } catch {
     return failed();
   }
@@ -282,11 +361,13 @@ async function clover(req: Request, path: string, db: Client, signing: string): 
 async function cloverToken(db: Client, merchantId: string) {
   const row = (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
   if (!row) return undefined;
+  const key = tokenEncryptionKey();
+  if (!key) throw new Error('TOKEN_ENCRYPTION_KEY is not set on the server');
   const expires = Number(row.expires_at);
-  if (expires === 0 || expires * 1000 > Date.now() + 60_000) return String(row.access_token);
-  const t = await cloverPost('/oauth/v2/refresh', { client_id: process.env.CLOVER_APP_ID ?? '', refresh_token: String(row.refresh_token) });
+  if (expires === 0 || expires * 1000 > Date.now() + 60_000) return unseal(key, String(row.access_token));
+  const t = await cloverPost('/oauth/v2/refresh', { client_id: process.env.CLOVER_APP_ID ?? '', refresh_token: await unseal(key, String(row.refresh_token)) });
   if (!t) throw new Error('Clover refused the refresh token');
-  await saveClover(db, merchantId, t);
+  await saveClover(db, key, merchantId, t);
   return t.access_token;
 }
 
@@ -349,8 +430,7 @@ const STATUSES = ['requested', 'link_sent', 'connected', 'declined', 'manual'];
 const OPEN = "status IN ('requested', 'link_sent')";
 const ADMIN_QUEUE = 'Only the admin can see and answer store requests.';
 const isPhone = (v: string) => v.length <= 30 && /^\+?[\d\s().-]*$/.test(v) && (v.match(/\d/g) ?? []).length >= 7;
-const CONNECTED_REGISTER = `CASE WHEN EXISTS (SELECT 1 FROM square_connections c WHERE c.store_id = s.id) THEN 'square'
-  WHEN EXISTS (SELECT 1 FROM clover_connections c WHERE c.store_id = s.id) THEN 'clover' END`;
+const CONNECTED_REGISTER = 's.register';
 const INVITE_DAYS = 7;
 const NO_INVITE = 'This invite link was already used or has expired. Ask for a new one.';
 const invited = async (db: Client, id: unknown) => {
@@ -770,8 +850,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
                   sql: `DELETE FROM stores WHERE id = ${own}
                           AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = stores.id)
                           AND NOT EXISTS (SELECT 1 FROM store_requests WHERE store_id = stores.id AND id != ?1 AND status != 'declined')
-                          AND NOT EXISTS (SELECT 1 FROM square_connections WHERE store_id = stores.id)
-                          AND NOT EXISTS (SELECT 1 FROM clover_connections WHERE store_id = stores.id)`,
+                          AND register IS NULL`,
                   args: [id],
                 },
               ]
@@ -821,12 +900,10 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       return send({ ok: true }, 201);
     }
     // Deleting a product deletes its stock counts too; only the signed-in organization's own.
-    // Deleting a store takes it off the signed-in organization's list. Once no business has it, the store
-    // and its counts go.
     case 'DELETE :list/:id': {
       if (!isKey(id)) return send({ error: INVALID }, 400);
       if (list === 'products' && !(await db.execute({ sql: 'SELECT 1 FROM products WHERE id = ? AND org_id = ?', args: [id, org] })).rows.length) return send({ ok: true });
-      const gone = list === 'stores' ? ' AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?2)' : '';
+      const gone = list === 'stores' ? ' AND NOT EXISTS (SELECT 1 FROM org_stores WHERE store_id = ?2) AND register IS NULL' : '';
       await db.batch(
         [
           ...(list === 'stores'
