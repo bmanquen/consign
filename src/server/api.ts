@@ -644,10 +644,13 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
         if (!isRecord(order) || !CLOVER_PAID.includes(String(order.paymentState))) continue;
         const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
           (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
-        const paidAt = Math.max(...times(order.payments, (p) => p.result === 'SUCCESS'));
+        const paidAt = Math.min(...times(order.payments, (p) => p.result === 'SUCCESS'));
         if (!Number.isFinite(paidAt)) continue;
         const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
         const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items`);
+        const again = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}`);
+        const now: unknown = again.ok ? await again.json() : null;
+        if (!isRecord(now) || now.modifiedTime !== order.modifiedTime) throw new Error('The Clover order changed while it was read');
         const sales = records(lines)
           .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
           .map((l) => {
@@ -657,7 +660,7 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
               itemId: isRecord(l.item) ? String(l.item.id) : '',
               qty,
               cents: Math.round(Number(l.price ?? 0) * qty),
-              at: paidAt,
+              at: Math.max(paidAt, Number(l.createdTime) || 0),
             };
             return { sale, back: l.refunded === true || l.exchanged === true || order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED' };
           });

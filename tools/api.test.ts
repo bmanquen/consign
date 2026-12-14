@@ -1788,20 +1788,22 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
   }
 });
 
-const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: number; offline?: number; refunded?: number; lines: Record<string, unknown>[] }>) =>
+const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: number; offline?: number; refunded?: number; lines: Record<string, unknown>[]; payments?: Record<string, unknown>[] }>, modified = () => 1) =>
   asFetch(async (url) => {
     const u = new URL(url);
     const [, id, rest] = u.pathname.match(/^\/v3\/merchants\/M1\/orders\/([^/]+)(\/line_items)?$/) ?? [];
     const order = id ? orders[id] : undefined;
     if (!order) return new Response('{}', { status: 404 });
     if (rest) return Response.json({ elements: Number(u.searchParams.get('offset')) ? [] : order.lines });
+    if (!u.searchParams.get('expand')) return Response.json({ id, modifiedTime: modified() });
     expect(u.searchParams.get('expand')).toBe('payments,refunds');
     return Response.json({
       id,
+      modifiedTime: modified(),
       state: 'locked',
       paymentState: order.paymentState,
       createdTime: Date.parse('2026-05-01T00:00:00Z'),
-      payments: { elements: order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid, ...(order.offline && { clientCreatedTime: order.offline }) }] : [] },
+      payments: { elements: order.payments ?? (order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid, ...(order.offline && { clientCreatedTime: order.offline }) }] : []) },
       refunds: { elements: order.refunded ? [{ createdTime: order.refunded }] : [] },
     });
   });
@@ -1814,6 +1816,8 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000 }), eggs('l4', { unitQty: 0 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
     UNPAID: { paymentState: 'OPEN', lines: [eggs('l1')] },
     EARLY: { paymentState: 'REFUNDED', paid: before, refunded: before, lines: [eggs('l1', { refunded: true })] },
+    SWAPPED: { paymentState: 'PAID', paid: before, lines: [eggs('old', { exchanged: true, createdTime: before }), eggs('new', { createdTime: after })] },
+    TOPPED: { paymentState: 'PAID', paid: before, payments: [{ result: 'SUCCESS', createdTime: before }, { result: 'SUCCESS', createdTime: after }], lines: [eggs('first', { createdTime: before })] },
     OFFLINE: { paymentState: 'PAID', paid: after, offline: before, lines: [eggs('l1')] },
     MANY: { paymentState: 'PAID', paid: after, lines: [...Array.from({ length: 150 }, (_, n) => ({ id: `x${n}`, item: { id: 'I9' }, price: 1 })), eggs('last')] },
   };
@@ -1824,19 +1828,21 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     expect((await cloverEvent(cloverOrders('O:C1'), 'wrong')).status).toBe(401);
     expect((await cloverEvent(cloverOrders('O:C1'), '')).status).toBe(401);
     expect(await shelf()).toBe(5);
-    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'O:OFFLINE', 'I:I1'))).status).toBe(200);
-    expect(await shelf()).toBe(1);
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'O:OFFLINE', 'O:SWAPPED', 'O:TOPPED', 'I:I1'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
     expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
-    expect(await shelf()).toBe(1);
+    expect(await shelf()).toBe(0);
+    const lowered = (await db.execute("SELECT id FROM stock_changes WHERE id LIKE 'cl:%' ORDER BY id")).rows.map((r) => r.id);
+    expect(lowered).toEqual(['cl:C1:l1', 'cl:C1:l2', 'cl:C1:l4', 'cl:SWAPPED:new']);
     orders.C1 = { ...orders.C1, paymentState: 'PARTIALLY_REFUNDED', refunded: later, lines: [eggs('l1', { refunded: true }), ...orders.C1.lines.slice(1)] };
     orders.EARLY = { ...orders.EARLY, refunded: later };
     expect((await cloverEvent(cloverOrders('O:C1', 'O:EARLY'))).status).toBe(200);
-    expect(await shelf()).toBe(2);
-    expect((await cloverEvent(cloverOrders('O:MANY'))).status).toBe(200);
     expect(await shelf()).toBe(1);
+    expect((await cloverEvent(cloverOrders('O:MANY'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
     expect(await salesRows()).toEqual([
       ['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:C1:l4', 1, 300],
-      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300],
+      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300], ['cl:SWAPPED:new', 1, 300], ['cl:SWAPPED:old', 1, 300], ['cl:SWAPPED:old:refund', -1, -300], ['cl:TOPPED:first', 1, 300],
     ]);
   } finally {
     globalThis.fetch = realFetch;
@@ -1935,6 +1941,23 @@ test('a Clover exchange gives back the exchanged item before counting its replac
     orders.X = { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, exchanged: true }, { id: 'l2', item: { id: 'I2' }, price: 300 }] };
     expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
     expect(await counts()).toEqual([['p1', 5], ['p2', 4]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a Clover order that changes while it is read is read again on Clover’s retry', async () => {
+  await sellsAt('clover', 0);
+  let version = 0;
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders, () => version++);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(500);
+    expect(await shelf()).toBe(5);
+    globalThis.fetch = cloverAnswers(orders);
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
   } finally {
     globalThis.fetch = realFetch;
   }
