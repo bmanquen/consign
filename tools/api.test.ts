@@ -1728,9 +1728,9 @@ const sellsAt = async (register: 'square' | 'clover', expires: number | string) 
 };
 const squareEvent = (orderId: string, signature?: string) => {
   const body = JSON.stringify({ merchant_id: 'M1', type: 'order.updated', event_id: crypto.randomUUID(), data: { type: 'order_updated', id: orderId, object: { order_updated: { order_id: orderId, location_id: 'L1', state: 'COMPLETED' } } } });
-  const url = 'http://x/api/square/webhook';
-  const sig = signature ?? createHmac('sha256', SQUARE_KEY).update(url + body).digest('base64');
-  return handle(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-square-hmacsha256-signature': sig }, body }), db, server);
+  const sig = signature ?? createHmac('sha256', SQUARE_KEY).update('https://consign.expo.app/api/square/webhook' + body).digest('base64');
+  const headers = { 'content-type': 'application/json', 'x-square-hmacsha256-signature': sig, 'x-forwarded-host': 'consign.expo.app', 'x-forwarded-proto': 'https' };
+  return handle(new Request('https://consign--abc123.expo.app/api/square/webhook', { method: 'POST', headers, body }), db, server);
 };
 const cloverEvent = (body: unknown, auth = CLOVER_AUTH) =>
   handle(new Request('http://x/api/clover/webhook', { method: 'POST', headers: { 'content-type': 'application/json', ...(auth && { 'x-clover-auth': auth }) }, body: JSON.stringify(body) }), db, server);
@@ -1746,6 +1746,7 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'O2', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
     LATE: { id: 'LATE', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'EARLIER', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', quantity: '2', gross_return_money: { amount: 600 } }] }] },
     EARLIER: { id: 'EARLIER', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '2', 600)] },
+    SWAP: { id: 'SWAP', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('n', '1', 300)], returns: [{ source_order_id: 'O1', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
     LOOSE: { id: 'LOOSE', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ return_line_items: [{ uid: 'r', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
     OPEN: { id: 'OPEN', location_id: 'L1', state: 'OPEN', line_items: [line('a', '1')] },
     ELSEWHERE: { id: 'ELSEWHERE', location_id: 'L2', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1')] },
@@ -1777,8 +1778,11 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     expect(await shelf()).toBe(1);
     expect((await squareEvent('EARLIER')).status).toBe(200);
     expect(await shelf()).toBe(1);
+    await db.execute("UPDATE stock SET count = 0");
+    expect((await squareEvent('SWAP')).status).toBe(200);
+    expect(await shelf()).toBe(0);
     expect((await squareEvent('DOWN')).status).toBe(500);
-    expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300]]);
+    expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300], ['sq:SWAP:n', 1, 300], ['sq:SWAP:r', -1, -300]]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1909,7 +1913,7 @@ test('a refund gives back only what its sale took from the shelf', async () => {
   try {
     expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
     expect(await shelf()).toBe(0);
-    orders.X = { ...sold, paymentState: 'REFUNDED', refunded: Date.parse('2026-07-02T12:00:00Z'), lines: [{ ...sold.lines[0], refunded: true }] };
+    orders.X = { ...sold, paymentState: 'CREDITED', refunded: Date.parse('2026-07-02T12:00:00Z') };
     expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
     expect(await shelf()).toBe(1);
   } finally {

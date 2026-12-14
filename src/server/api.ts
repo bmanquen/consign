@@ -564,7 +564,10 @@ async function squareWebhook(req: Request, db: Client): Promise<Response> {
   const key = process.env.SQUARE_WEBHOOK_SIGNATURE_KEY;
   if (!key) return new Response('Square webhooks aren’t set up on this server.', { status: 500 });
   const body = await req.text();
-  const expected = createHmac('sha256', key).update(req.url + body).digest('base64');
+  const url = new URL(req.url);
+  const [host, proto] = [req.headers.get('x-forwarded-host'), req.headers.get('x-forwarded-proto')];
+  const signed = host ? `${proto ?? 'https'}://${host}${url.pathname}${url.search}` : req.url;
+  const expected = createHmac('sha256', key).update(signed + body).digest('base64');
   if (!timingSafeEqual(sha(req.headers.get('x-square-hmacsha256-signature') ?? ''), sha(expected))) return new Response(null, { status: 403 });
   const event: unknown = (() => { try { return JSON.parse(body); } catch { return null; } })();
   if (!isRecord(event) || !isKey(event.merchant_id) || typeof event.type !== 'string' || !event.type.startsWith('order.') || !isRecord(event.data) || !isText(event.data.id)) return new Response(null);
@@ -601,7 +604,6 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
     at,
   });
   const sales = [
-    ...records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money)),
     ...returns.flatMap((r) =>
       records(r.return_line_items)
         .filter((l) => isText(l.uid))
@@ -610,11 +612,12 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
           of: isText(r.source_order_id) && isText(l.source_line_item_uid) ? `sq:${r.source_order_id}:${l.source_line_item_uid}` : 'none',
         })),
     ),
+    ...records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money)),
   ];
   await recordSales(db, String(store.id), sales);
 }
 
-const CLOVER_PAID = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'];
+const CLOVER_PAID = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CREDITED'];
 async function cloverWebhook(req: Request, db: Client): Promise<Response> {
   const body: unknown = await req.json().catch(() => null);
   if (!isRecord(body)) return new Response(null, { status: 400 });
@@ -656,7 +659,7 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
               cents: Math.round(Number(l.price ?? 0) * qty),
               at: paidAt,
             };
-            const refunded = l.refunded === true || order.paymentState === 'REFUNDED';
+            const refunded = l.refunded === true || order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED';
             return refunded ? [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: refundedAt, of: sale.id }] : [sale];
           });
         await recordSales(db, String(store.id), sales);
