@@ -600,7 +600,7 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
   const tenders = records(order.tenders);
   const due = isRecord(order.net_amount_due_money) ? order.net_amount_due_money.amount : undefined;
   const sold = order.state === 'COMPLETED' || (order.state === 'OPEN' && tenders.length > 0 && due === 0);
-  if ((!sold && order.state !== 'CANCELED') || typeof order.location_id !== 'string') return;
+  if (!sold || typeof order.location_id !== 'string') return;
   const stores = new Map(
     (await db.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ? AND register_location_id IS NOT NULL", args: [merchant] })).rows.map((r) => [
       String(r.location),
@@ -609,7 +609,7 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
   );
   const store = stores.get(order.location_id);
   if (store === undefined) return;
-  const returns = sold ? records(order.returns) : [];
+  const returns = records(order.returns);
   const sources = [...new Set(returns.map((r) => r.source_order_id).filter(isText))].filter((o) => o !== orderId);
   if (withSources) for (const source of sources) await recordSquareOrder(db, token, merchant, source, false);
   const time = (v: unknown) => Date.parse(String(v ?? '')) || 0;
@@ -637,24 +637,30 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
     const location = shelvedAt.get(r.itemId);
     return location === undefined ? store : stores.get(location);
   };
-  const lines = records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money));
-  await applyOrder(db, `sq:${orderId}`, time(order.updated_at), async (tx) => {
-    if (sold)
-      return [
-        ...returned.flatMap((r) => {
-          const at = returnStore(r);
-          return at === undefined ? [] : salesWrites(at, [r]);
-        }),
-        ...salesWrites(store, lines),
-      ];
-    const ids = lines.map((l) => l.id);
-    const recorded = ids.length ? (await tx.execute({ sql: `SELECT id FROM sales WHERE id IN (${ids.map(() => '?').join(', ')})`, args: ids })).rows.map((r) => String(r.id)) : [];
-    const cancelledAt = time(order.updated_at) || Date.now();
-    return salesWrites(
-      store,
-      lines.filter((l) => recorded.includes(l.id)).map((l) => ({ ...l, id: `${l.id}:cancel`, qty: -l.qty, cents: -l.cents, at: cancelledAt, of: l.id })),
-    );
-  });
+  const sales = new Map(
+    records(order.line_items)
+      .filter((l) => isText(l.catalog_object_id) && isText(l.uid))
+      .map((l): [string, Sale] => [String(l.uid), line(l, 1, l.gross_sales_money)]),
+  );
+  const cancelledAt = time(order.updated_at) || at;
+  const cancelled = records(order.fulfillments)
+    .filter((f) => (f.state === 'CANCELED' || f.state === 'FAILED') && isText(f.uid))
+    .flatMap((f) => {
+      const entries: [string, number][] =
+        f.line_item_application === 'ENTRY_LIST' ? records(f.entries).map((e) => [String(e.line_item_uid), Number(e.quantity)]) : [...sales].map(([uid, s]) => [uid, s.qty]);
+      return entries.flatMap(([uid, qty]) => {
+        const sale = sales.get(uid);
+        return sale ? [{ ...sale, id: `${sale.id}:cancel:${String(f.uid)}`, qty: -qty, cents: -Math.round((sale.cents * qty) / sale.qty), at: cancelledAt, of: sale.id }] : [];
+      });
+    });
+  await applyOrder(db, `sq:${orderId}`, time(order.updated_at), async () => [
+    ...returned.flatMap((r) => {
+      const at = returnStore(r);
+      return at === undefined ? [] : salesWrites(at, [r]);
+    }),
+    ...salesWrites(store, [...sales.values()]),
+    ...salesWrites(store, cancelled),
+  ]);
 }
 
 async function squareReturnLocations(token: string, order: Record<string, unknown>, items: string[]): Promise<Map<string, string>> {

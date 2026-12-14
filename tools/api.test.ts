@@ -1793,31 +1793,39 @@ const squareOrders = (orders: Record<string, unknown>, changes: unknown[] = []) 
     return id in orders ? Response.json({ order: orders[id] }) : new Response('{}', { status: 500 });
   });
 
-test('a paid Square pickup order lowers the count before it is picked up, and cancelling it gives it back', async () => {
+test('a paid Square pickup order lowers the count before it is picked up, and a cancelled fulfillment gives back its items', async () => {
   await sellsAt('square', '2099-01-01T00:00:00Z');
-  const line = { uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_sales_money: { amount: 300 } };
-  const pickup = { id: 'P', location_id: 'L1', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line], tenders: [{ created_at: '2026-07-01T12:00:00Z' }], net_amount_due_money: { amount: 0 } };
-  const orders: Record<string, unknown> = { P: pickup, DUE: { ...pickup, id: 'DUE', net_amount_due_money: { amount: 300 } } };
+  const line = (uid: string, quantity: string) => ({ uid, catalog_object_id: 'V1', quantity, gross_sales_money: { amount: 300 } });
+  const pickup = (state: string) => ({ uid: 'f1', type: 'PICKUP', state, line_item_application: 'ALL' });
+  const paid = { location_id: 'L1', tenders: [{ created_at: '2026-07-01T12:00:00Z' }], net_amount_due_money: { amount: 0 } };
+  const open = { ...paid, id: 'P', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line('a', '1')], fulfillments: [pickup('PROPOSED')] };
+  const split = (state: string) => [
+    { uid: 'f1', type: 'SHIPMENT', state: 'COMPLETED', line_item_application: 'ENTRY_LIST', entries: [{ line_item_uid: 'b', quantity: '1' }] },
+    { uid: 'f2', type: 'SHIPMENT', state, line_item_application: 'ENTRY_LIST', entries: [{ line_item_uid: 'b', quantity: '1' }] },
+  ];
+  const orders: Record<string, unknown> = { P: open, DUE: { ...open, id: 'DUE', net_amount_due_money: { amount: 300 } } };
   const realFetch = globalThis.fetch;
   globalThis.fetch = squareOrders(orders);
   try {
     expect((await squareEvent('P')).status).toBe(200);
     expect((await squareEvent('DUE')).status).toBe(200);
     expect(await shelf()).toBe(4);
-    orders.P = { ...pickup, state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', closed_at: '2026-07-02T12:00:00Z' };
+    orders.P = { ...open, state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', closed_at: '2026-07-02T12:00:00Z', fulfillments: [pickup('CANCELED')] };
     expect((await squareEvent('P')).status).toBe(200);
+    expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.P = open;
+    expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.Q = { ...open, id: 'Q', state: 'COMPLETED', closed_at: '2026-07-02T12:00:00Z', fulfillments: [pickup('CANCELED')] };
+    expect((await squareEvent('Q')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.S = { ...paid, id: 'S', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line('b', '2')], fulfillments: split('PROPOSED') };
+    expect((await squareEvent('S')).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    orders.S = { ...paid, id: 'S', state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', line_items: [line('b', '2')], fulfillments: split('FAILED') };
+    expect((await squareEvent('S')).status).toBe(200);
     expect(await shelf()).toBe(4);
-    orders.P = { ...pickup, state: 'CANCELED', updated_at: '2026-07-02T12:00:00Z' };
-    expect((await squareEvent('P')).status).toBe(200);
-    expect(await shelf()).toBe(5);
-    orders.P = pickup;
-    expect((await squareEvent('P')).status).toBe(200);
-    expect(await shelf()).toBe(5);
-    orders.Q = { ...pickup, id: 'Q', state: 'CANCELED', updated_at: '2026-07-02T12:00:00Z' };
-    expect((await squareEvent('Q')).status).toBe(200);
-    orders.Q = { ...pickup, id: 'Q' };
-    expect((await squareEvent('Q')).status).toBe(200);
-    expect(await shelf()).toBe(5);
   } finally {
     globalThis.fetch = realFetch;
   }
