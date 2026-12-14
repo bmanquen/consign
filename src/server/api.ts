@@ -542,16 +542,19 @@ async function recordSales(db: Client, store: string, sales: Sale[]) {
       ? { product: mapped, when: `${sells(mapped)} AND EXISTS (SELECT 1 FROM register_items WHERE store_id = ?1 AND item_id = ?2 AND confirmed_at <= ?6) AND ${once}` }
       : { product: lowered, when: `${sells(lowered)} AND ${once}` };
   const now = Date.now();
+  const count = (product: string) => `coalesce((SELECT count FROM stock WHERE store_id = ?1 AND product_id = ${product}), 0)`;
+  const undone = 'coalesce((SELECT sum(c.delta) FROM stock_changes c JOIN sales s ON s.id = c.id WHERE s.of = ?7), 0)';
   const writes = sales
     .filter((s) => Number.isInteger(s.qty) && s.qty !== 0)
     .flatMap((s) => {
       const { product, when } = changes(s);
+      const delta = s.of === undefined ? `max(?4, -${count(product)})` : `max(0, min(?4, -(SELECT delta FROM stock_changes WHERE id = ?7) - ${undone}, ?5 - ${count(product)}))`;
       const recorded = s.of === undefined ? mapped : `coalesce(${sold}, ${mapped})`;
       const args = [store, s.itemId, s.id, -s.qty, MAX_COUNT, s.at, s.of ?? ''];
       return [
-        { sql: `INSERT INTO stock SELECT ?1, ${product}, max(0, ?4) WHERE ${when} ON CONFLICT DO UPDATE SET count = min(?5, max(0, count + ?4))`, args },
-        { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ?4, ${now} WHERE ${when}`, args },
-        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6 WHERE ${sells(recorded)}`, args: [...args, s.cents] },
+        { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ${delta}, ${now} WHERE ${when}`, args },
+        { sql: `INSERT INTO stock SELECT ?1, product_id, max(0, delta) FROM stock_changes WHERE id = ?3 AND changes() > 0 ON CONFLICT DO UPDATE SET count = count + (SELECT delta FROM stock_changes WHERE id = ?3)`, args: [store, '', s.id] },
+        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, '') WHERE ${sells(recorded)}`, args: [...args, s.cents] },
       ];
     });
   if (writes.length) await db.batch(writes, 'write');
@@ -637,7 +640,7 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
         const order: unknown = await res.json();
         if (!isRecord(order) || !CLOVER_PAID.includes(String(order.paymentState))) continue;
         const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
-          (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.createdTime)).filter((t) => t > 0);
+          (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
         const paidAt = Math.max(...times(order.payments, (p) => p.result === 'SUCCESS'));
         if (!Number.isFinite(paidAt)) continue;
         const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));

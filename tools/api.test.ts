@@ -1774,9 +1774,9 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     expect((await squareEvent('OLD')).status).toBe(200);
     expect(await shelf()).toBe(1);
     expect((await squareEvent('LATE')).status).toBe(200);
-    expect(await shelf()).toBe(2);
+    expect(await shelf()).toBe(1);
     expect((await squareEvent('EARLIER')).status).toBe(200);
-    expect(await shelf()).toBe(2);
+    expect(await shelf()).toBe(1);
     expect((await squareEvent('DOWN')).status).toBe(500);
     expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300]]);
   } finally {
@@ -1784,7 +1784,7 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
   }
 });
 
-const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: number; refunded?: number; lines: Record<string, unknown>[] }>) =>
+const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: number; offline?: number; refunded?: number; lines: Record<string, unknown>[] }>) =>
   asFetch(async (url) => {
     const u = new URL(url);
     const [, id, rest] = u.pathname.match(/^\/v3\/merchants\/M1\/orders\/([^/]+)(\/line_items)?$/) ?? [];
@@ -1797,7 +1797,7 @@ const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: num
       state: 'locked',
       paymentState: order.paymentState,
       createdTime: Date.parse('2026-05-01T00:00:00Z'),
-      payments: { elements: order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid }] : [] },
+      payments: { elements: order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid, ...(order.offline && { clientCreatedTime: order.offline }) }] : [] },
       refunds: { elements: order.refunded ? [{ createdTime: order.refunded }] : [] },
     });
   });
@@ -1810,6 +1810,7 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000 }), eggs('l4', { unitQty: 0 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
     UNPAID: { paymentState: 'OPEN', lines: [eggs('l1')] },
     EARLY: { paymentState: 'REFUNDED', paid: before, refunded: before, lines: [eggs('l1', { refunded: true })] },
+    OFFLINE: { paymentState: 'PAID', paid: after, offline: before, lines: [eggs('l1')] },
     MANY: { paymentState: 'PAID', paid: after, lines: [...Array.from({ length: 150 }, (_, n) => ({ id: `x${n}`, item: { id: 'I9' }, price: 1 })), eggs('last')] },
   };
   const realFetch = globalThis.fetch;
@@ -1819,7 +1820,7 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     expect((await cloverEvent(cloverOrders('O:C1'), 'wrong')).status).toBe(401);
     expect((await cloverEvent(cloverOrders('O:C1'), '')).status).toBe(401);
     expect(await shelf()).toBe(5);
-    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'I:I1'))).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'O:OFFLINE', 'I:I1'))).status).toBe(200);
     expect(await shelf()).toBe(1);
     expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
     expect(await shelf()).toBe(1);
@@ -1831,7 +1832,7 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     expect(await shelf()).toBe(1);
     expect(await salesRows()).toEqual([
       ['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:C1:l4', 1, 300],
-      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300],
+      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300],
     ]);
   } finally {
     globalThis.fetch = realFetch;
@@ -1893,6 +1894,24 @@ test('a refund raises the product its sale lowered, even after the item moved to
     expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
     const counts = (await db.execute("SELECT product_id, count FROM stock WHERE store_id = '1' ORDER BY product_id")).rows.map((r) => [r.product_id, r.count]);
     expect(counts).toEqual([['p1', 5], ['p2', 5]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a refund gives back only what its sale took from the shelf', async () => {
+  await sellsAt('clover', 0);
+  await db.execute("UPDATE stock SET count = 1");
+  const sold = { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, unitQty: 3000 }] };
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: sold };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    orders.X = { ...sold, paymentState: 'REFUNDED', refunded: Date.parse('2026-07-02T12:00:00Z'), lines: [{ ...sold.lines[0], refunded: true }] };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(1);
   } finally {
     globalThis.fetch = realFetch;
   }
