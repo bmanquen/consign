@@ -1754,11 +1754,7 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     OLD: { id: 'OLD', location_id: 'L1', state: 'COMPLETED', closed_at: '2026-05-01T12:00:00Z', line_items: [line('a', '1')] },
   };
   const realFetch = globalThis.fetch;
-  globalThis.fetch = asFetch(async (url, init) => {
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer tok');
-    const id = new URL(url).pathname.replace('/v2/orders/', '');
-    return id in orders ? Response.json({ order: orders[id] }) : new Response('{}', { status: 500 });
-  });
+  globalThis.fetch = squareOrders(orders);
   try {
     expect((await squareEvent('O1', 'forged')).status).toBe(403);
     expect(await shelf()).toBe(5);
@@ -1783,6 +1779,76 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     expect(await shelf()).toBe(0);
     expect((await squareEvent('DOWN')).status).toBe(500);
     expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300], ['sq:SWAP:n', 1, 300], ['sq:SWAP:r', -1, -300]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const squareOrders = (orders: Record<string, unknown>, changes: unknown[] = []) =>
+  asFetch(async (url, init) => {
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer tok');
+    const path = new URL(url).pathname;
+    if (path === '/v2/inventory/changes/batch-retrieve') return Response.json({ changes });
+    const id = path.replace('/v2/orders/', '');
+    return id in orders ? Response.json({ order: orders[id] }) : new Response('{}', { status: 500 });
+  });
+
+test('a paid Square pickup order lowers the count before it is picked up, and cancelling it gives it back', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const line = { uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_sales_money: { amount: 300 } };
+  const pickup = { id: 'P', location_id: 'L1', state: 'OPEN', version: 2, line_items: [line], tenders: [{ created_at: '2026-07-01T12:00:00Z' }], net_amount_due_money: { amount: 0 } };
+  const orders: Record<string, unknown> = { P: pickup, DUE: { ...pickup, id: 'DUE', net_amount_due_money: { amount: 300 } } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders);
+  try {
+    expect((await squareEvent('P')).status).toBe(200);
+    expect((await squareEvent('DUE')).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    orders.P = { ...pickup, state: 'COMPLETED', version: 3, closed_at: '2026-07-02T12:00:00Z' };
+    expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    orders.P = { ...pickup, state: 'CANCELED', version: 3 };
+    expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.P = pickup;
+    expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a Square return made at another location raises that store’s count', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  await addStore('Annex');
+  await db.batch(
+    [
+      "UPDATE stores SET register = 'square', register_merchant_id = 'M1', register_location_id = 'L2' WHERE name = 'Annex'",
+      "INSERT INTO org_stores SELECT 'farm', id FROM stores WHERE name = 'Annex'",
+      "INSERT INTO stock SELECT id, 'p1', 5 FROM stores WHERE name = 'Annex'",
+    ],
+    'write',
+  );
+  const after = '2026-07-01T12:00:00Z';
+  const orders: Record<string, unknown> = {
+    O: { id: 'O', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_sales_money: { amount: 300 } }] },
+    R: {
+      id: 'R', location_id: 'L1', state: 'COMPLETED', closed_at: after, refunds: [{ id: 'RF1' }],
+      returns: [{ source_order_id: 'O', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
+    },
+  };
+  const moved = [
+    { type: 'ADJUSTMENT', adjustment: { refund_id: 'OTHER', location_id: 'L1', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
+    { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF1', location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
+  ];
+  const counts = async () => (await db.execute("SELECT s.name, k.count FROM stock k JOIN stores s ON s.id = k.store_id WHERE k.product_id = 'p1' ORDER BY s.name")).rows.map((r) => [r.name, r.count]);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders, moved);
+  try {
+    expect((await squareEvent('O')).status).toBe(200);
+    expect((await squareEvent('R')).status).toBe(200);
+    expect((await squareEvent('R')).status).toBe(200);
+    expect(await counts()).toEqual([['Annex', 6], ['Co-op', 4]]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1995,6 +2061,44 @@ test('a voided Clover payment gives its count back, paying again lowers it again
     delete orders.Y;
     expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
     expect(await shelf()).toBe(3);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('an older Clover read that finishes after a newer one changes nothing', async () => {
+  await sellsAt('clover', 0);
+  const paid = Date.parse('2026-07-01T12:00:00Z');
+  const sold = { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] };
+  const refunded = { ...sold, paymentState: 'REFUNDED', refunded: paid + 1000, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, refunded: true }] };
+  const answers = { old: cloverAnswers({ X: sold }, () => 2), new: cloverAnswers({ X: refunded }, () => 3) };
+  let phase: keyof typeof answers = 'old';
+  let reached = () => {};
+  let release = () => {};
+  const atReread = new Promise<void>((r) => (reached = r));
+  const held = new Promise<void>((r) => (release = r));
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = answers.old;
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    globalThis.fetch = asFetch(async (url, init) => {
+      const mine = phase;
+      const u = new URL(url);
+      if (mine === 'old' && !u.searchParams.get('expand') && !u.pathname.endsWith('/line_items')) {
+        reached();
+        await held;
+      }
+      return answers[mine](url, init);
+    });
+    const late = cloverEvent(cloverOrders('O:X'));
+    await atReread;
+    phase = 'new';
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    release();
+    expect((await late).status).toBe(200);
+    expect(await shelf()).toBe(5);
   } finally {
     globalThis.fetch = realFetch;
   }
