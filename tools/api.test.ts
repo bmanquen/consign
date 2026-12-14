@@ -1743,7 +1743,8 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
   const orders: Record<string, unknown> = {
     O1: { id: 'O1', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '2', 600), { uid: 'b', catalog_object_id: 'V9', quantity: '1' }, { uid: 'c', quantity: '1' }] },
     O2: { id: 'O2', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '4', 1200)] },
-    R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ return_line_items: [{ uid: 'r', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
+    R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'O2', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
+    LOOSE: { id: 'LOOSE', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ return_line_items: [{ uid: 'r', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
     OPEN: { id: 'OPEN', location_id: 'L1', state: 'OPEN', line_items: [line('a', '1')] },
     ELSEWHERE: { id: 'ELSEWHERE', location_id: 'L2', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1')] },
     WEIGHED: { id: 'WEIGHED', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1.5')] },
@@ -1766,11 +1767,12 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     expect((await squareEvent('O2')).status).toBe(200);
     expect(await shelf()).toBe(0);
     expect((await squareEvent('R1')).status).toBe(200);
+    expect((await squareEvent('LOOSE')).status).toBe(200);
     expect(await shelf()).toBe(1);
     expect((await squareEvent('OLD')).status).toBe(200);
     expect(await shelf()).toBe(1);
     expect((await squareEvent('DOWN')).status).toBe(500);
-    expect(await salesRows()).toEqual([['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300]]);
+    expect(await salesRows()).toEqual([['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300]]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1799,7 +1801,7 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
   const [before, after, later] = ['2026-05-15T00:00:00Z', '2026-07-01T12:00:00Z', '2026-07-02T12:00:00Z'].map(Date.parse);
   const eggs = (id: string, more: Record<string, unknown> = {}) => ({ id, item: { id: 'I1' }, price: 300, ...more });
   const orders: Parameters<typeof cloverAnswers>[0] = {
-    C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
+    C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000, item: { id: 'I1', priceType: 'PER_UNIT' } }), eggs('l4', { unitQty: 0 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
     UNPAID: { paymentState: 'OPEN', lines: [eggs('l1')] },
     EARLY: { paymentState: 'REFUNDED', paid: before, refunded: before, lines: [eggs('l1', { refunded: true })] },
     MANY: { paymentState: 'PAID', paid: after, lines: [...Array.from({ length: 150 }, (_, n) => ({ id: `x${n}`, item: { id: 'I9' }, price: 1 })), eggs('last')] },
@@ -1812,15 +1814,19 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     expect((await cloverEvent(cloverOrders('O:C1'), '')).status).toBe(401);
     expect(await shelf()).toBe(5);
     expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'I:I1'))).status).toBe(200);
-    expect(await shelf()).toBe(2);
+    expect(await shelf()).toBe(1);
     expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    orders.C1 = { ...orders.C1, paymentState: 'PARTIALLY_REFUNDED', refunded: later, lines: [eggs('l1', { refunded: true }), ...orders.C1.lines.slice(1)] };
+    orders.EARLY = { ...orders.EARLY, refunded: later };
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:EARLY'))).status).toBe(200);
     expect(await shelf()).toBe(2);
-    orders.C1 = { ...orders.C1, paymentState: 'PARTIALLY_REFUNDED', refunded: later, lines: [eggs('l1', { refunded: true }), eggs('l2', { unitQty: 2000 })] };
-    expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
-    expect(await shelf()).toBe(3);
     expect((await cloverEvent(cloverOrders('O:MANY'))).status).toBe(200);
-    expect(await shelf()).toBe(2);
-    expect(await salesRows()).toEqual([['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300]]);
+    expect(await shelf()).toBe(1);
+    expect(await salesRows()).toEqual([
+      ['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:C1:l4', 1, 300],
+      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300],
+    ]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1853,6 +1859,34 @@ test('two Clover sales at once share one token refresh and both lower the count'
     expect(statuses).toEqual([200, 200]);
     expect(refreshes).toEqual(['r1', 'r1']);
     expect(await shelf()).toBe(3);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a refund raises the product its sale lowered, even after the item moved to another vendor', async () => {
+  await sellsAt('clover', 0);
+  const sold = { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] };
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: sold };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    await db.batch(
+      [
+        "INSERT INTO organization (id, name, slug, createdAt) VALUES ('bakery', 'Bakery', 'bakery', '2026-01-01')",
+        "INSERT INTO products (id, name, org_id) VALUES ('p2', 'Eggs', 'bakery')",
+        "INSERT INTO org_stores VALUES ('bakery', '1')",
+        "INSERT INTO stock VALUES ('1', 'p2', 5)",
+        "UPDATE register_items SET org_id = 'bakery', product_id = 'p2'",
+      ],
+      'write',
+    );
+    orders.X = { ...sold, paymentState: 'REFUNDED', refunded: Date.parse('2026-07-02T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, refunded: true }] };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    const counts = (await db.execute("SELECT product_id, count FROM stock WHERE store_id = '1' ORDER BY product_id")).rows.map((r) => [r.product_id, r.count]);
+    expect(counts).toEqual([['p1', 5], ['p2', 5]]);
   } finally {
     globalThis.fetch = realFetch;
   }

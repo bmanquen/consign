@@ -530,20 +530,30 @@ async function storeCatalog(db: Client, store: string): Promise<CatalogItem[] | 
   return items.map((i) => ({ id: i.id, name: i.name, categories: i.categoryIds.map((c) => named.get(c) ?? '').filter(Boolean) }));
 }
 
-type Sale = { id: string; itemId: string; qty: number; cents: number; at: number };
+type Sale = { id: string; itemId: string; qty: number; cents: number; at: number; of?: string };
 async function recordSales(db: Client, store: string, sales: Sale[]) {
-  const product = '(SELECT product_id FROM register_items WHERE store_id = ?1 AND item_id = ?2)';
-  const linked = (since: string) =>
-    `EXISTS (SELECT 1 FROM register_items r JOIN org_stores l ON l.org_id = r.org_id AND l.store_id = r.store_id WHERE r.store_id = ?1 AND r.item_id = ?2${since})`;
-  const lowers = `${linked(' AND r.confirmed_at <= ?6')} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?3)`;
+  const mapped = '(SELECT product_id FROM register_items WHERE store_id = ?1 AND item_id = ?2)';
+  const sold = '(SELECT product_id FROM sales WHERE id = ?7 AND store_id = ?1)';
+  const lowered = '(SELECT product_id FROM stock_changes WHERE id = ?7 AND store_id = ?1)';
+  const sells = (product: string) => `EXISTS (SELECT 1 FROM products p JOIN org_stores l ON l.org_id = p.org_id AND l.store_id = ?1 WHERE p.id = ${product})`;
+  const once = 'NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?3)';
+  const changes = (s: Sale) =>
+    s.of === undefined
+      ? { product: mapped, when: `${sells(mapped)} AND EXISTS (SELECT 1 FROM register_items WHERE store_id = ?1 AND item_id = ?2 AND confirmed_at <= ?6) AND ${once}` }
+      : { product: lowered, when: `${sells(lowered)} AND ${once}` };
   const now = Date.now();
   const writes = sales
     .filter((s) => Number.isInteger(s.qty) && s.qty !== 0)
-    .flatMap((s) => [
-      { sql: `INSERT INTO stock SELECT ?1, ${product}, max(0, ?4) WHERE ${lowers} ON CONFLICT DO UPDATE SET count = min(?5, max(0, count + ?4))`, args: [store, s.itemId, s.id, -s.qty, MAX_COUNT, s.at] },
-      { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ?4, ?5 WHERE ${lowers}`, args: [store, s.itemId, s.id, -s.qty, now, s.at] },
-      { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${product}, ?4, ?5, ?6 WHERE ${linked('')}`, args: [store, s.itemId, s.id, s.qty, s.cents, s.at] },
-    ]);
+    .flatMap((s) => {
+      const { product, when } = changes(s);
+      const recorded = s.of === undefined ? mapped : `coalesce(${sold}, ${mapped})`;
+      const args = [store, s.itemId, s.id, -s.qty, MAX_COUNT, s.at, s.of ?? ''];
+      return [
+        { sql: `INSERT INTO stock SELECT ?1, ${product}, max(0, ?4) WHERE ${when} ON CONFLICT DO UPDATE SET count = min(?5, max(0, count + ?4))`, args },
+        { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ?4, ${now} WHERE ${when}`, args },
+        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6 WHERE ${sells(recorded)}`, args: [...args, s.cents] },
+      ];
+    });
   if (writes.length) await db.batch(writes, 'write');
 }
 
@@ -579,10 +589,14 @@ async function squareWebhook(req: Request, db: Client): Promise<Response> {
     });
     const sales = [
       ...records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money)),
-      ...records(order.returns)
-        .flatMap((r) => records(r.return_line_items))
-        .filter((l) => isText(l.catalog_object_id) && isText(l.uid))
-        .map((l) => line(l, -1, l.gross_return_money)),
+      ...records(order.returns).flatMap((r) =>
+        records(r.return_line_items)
+          .filter((l) => isText(l.catalog_object_id) && isText(l.uid))
+          .map((l) => ({
+            ...line(l, -1, l.gross_return_money),
+            of: isText(r.source_order_id) && isText(l.source_line_item_uid) ? `sq:${r.source_order_id}:${l.source_line_item_uid}` : 'none',
+          })),
+      ),
     ];
     await recordSales(db, String(store.id), sales);
   } catch {
@@ -618,14 +632,14 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
         if (!isRecord(order) || !CLOVER_PAID.includes(String(order.paymentState))) continue;
         const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
           (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.createdTime)).filter((t) => t > 0);
-        const paidAt = Math.min(...times(order.payments, (p) => p.result === 'SUCCESS'));
+        const paidAt = Math.max(...times(order.payments, (p) => p.result === 'SUCCESS'));
         if (!Number.isFinite(paidAt)) continue;
         const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
-        const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items`);
+        const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items?expand=item`);
         const sales = records(lines)
           .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
           .flatMap((l) => {
-            const qty = typeof l.unitQty === 'number' ? l.unitQty / 1000 : 1;
+            const qty = isRecord(l.item) && l.item.priceType === 'PER_UNIT' && typeof l.unitQty === 'number' ? l.unitQty / 1000 : 1;
             const sale = {
               id: `cl:${orderId}:${String(l.id)}`,
               itemId: isRecord(l.item) ? String(l.item.id) : '',
@@ -634,7 +648,7 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
               at: paidAt,
             };
             const refunded = l.refunded === true || order.paymentState === 'REFUNDED';
-            return refunded ? [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: refundedAt }] : [sale];
+            return refunded ? [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: refundedAt, of: sale.id }] : [sale];
           });
         await recordSales(db, String(store.id), sales);
       }
