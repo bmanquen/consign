@@ -1744,6 +1744,8 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     O1: { id: 'O1', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '2', 600), { uid: 'b', catalog_object_id: 'V9', quantity: '1' }, { uid: 'c', quantity: '1' }] },
     O2: { id: 'O2', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '4', 1200)] },
     R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'O2', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
+    LATE: { id: 'LATE', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'EARLIER', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', quantity: '2', gross_return_money: { amount: 600 } }] }] },
+    EARLIER: { id: 'EARLIER', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '2', 600)] },
     LOOSE: { id: 'LOOSE', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ return_line_items: [{ uid: 'r', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
     OPEN: { id: 'OPEN', location_id: 'L1', state: 'OPEN', line_items: [line('a', '1')] },
     ELSEWHERE: { id: 'ELSEWHERE', location_id: 'L2', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1')] },
@@ -1771,8 +1773,12 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     expect(await shelf()).toBe(1);
     expect((await squareEvent('OLD')).status).toBe(200);
     expect(await shelf()).toBe(1);
+    expect((await squareEvent('LATE')).status).toBe(200);
+    expect(await shelf()).toBe(2);
+    expect((await squareEvent('EARLIER')).status).toBe(200);
+    expect(await shelf()).toBe(2);
     expect((await squareEvent('DOWN')).status).toBe(500);
-    expect(await salesRows()).toEqual([['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300]]);
+    expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300]]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1801,7 +1807,7 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
   const [before, after, later] = ['2026-05-15T00:00:00Z', '2026-07-01T12:00:00Z', '2026-07-02T12:00:00Z'].map(Date.parse);
   const eggs = (id: string, more: Record<string, unknown> = {}) => ({ id, item: { id: 'I1' }, price: 300, ...more });
   const orders: Parameters<typeof cloverAnswers>[0] = {
-    C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000, item: { id: 'I1', priceType: 'PER_UNIT' } }), eggs('l4', { unitQty: 0 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
+    C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000 }), eggs('l4', { unitQty: 0 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
     UNPAID: { paymentState: 'OPEN', lines: [eggs('l1')] },
     EARLY: { paymentState: 'REFUNDED', paid: before, refunded: before, lines: [eggs('l1', { refunded: true })] },
     MANY: { paymentState: 'PAID', paid: after, lines: [...Array.from({ length: 150 }, (_, n) => ({ id: `x${n}`, item: { id: 'I9' }, price: 1 })), eggs('last')] },

@@ -565,44 +565,50 @@ async function squareWebhook(req: Request, db: Client): Promise<Response> {
   if (!timingSafeEqual(sha(req.headers.get('x-square-hmacsha256-signature') ?? ''), sha(expected))) return new Response(null, { status: 403 });
   const event: unknown = (() => { try { return JSON.parse(body); } catch { return null; } })();
   if (!isRecord(event) || !isKey(event.merchant_id) || typeof event.type !== 'string' || !event.type.startsWith('order.') || !isRecord(event.data) || !isText(event.data.id)) return new Response(null);
-  const [merchant, orderId] = [event.merchant_id, event.data.id];
+  const merchant = event.merchant_id;
   try {
     const token = await squareToken(db, merchant);
-    if (token === undefined) return new Response(null);
-    const res = await fetch(`${squareHost()}/v2/orders/${encodeURIComponent(orderId)}`, { headers: { authorization: `Bearer ${token}` } });
-    if (!res.ok) throw new Error(`Square answered ${res.status} for an order`);
-    const answer: unknown = await res.json();
-    const order = isRecord(answer) && isRecord(answer.order) ? answer.order : {};
-    if (order.state !== 'COMPLETED' || typeof order.location_id !== 'string') return new Response(null);
-    const store = (
-      await db.execute({ sql: "SELECT id FROM stores WHERE register = 'square' AND register_merchant_id = ? AND register_location_id = ?", args: [merchant, order.location_id] })
-    ).rows[0];
-    if (!store) return new Response(null);
-    const at = Date.parse(String(order.closed_at ?? '')) || Date.now();
-    const cents = (m: unknown) => (isRecord(m) ? Number(m.amount ?? 0) : 0);
-    const line = (l: Record<string, unknown>, sign: number, money: unknown): Sale => ({
-      id: `sq:${orderId}:${String(l.uid)}`,
-      itemId: String(l.catalog_object_id),
-      qty: sign * Number(l.quantity),
-      cents: sign * cents(money),
-      at,
-    });
-    const sales = [
-      ...records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money)),
-      ...records(order.returns).flatMap((r) =>
-        records(r.return_line_items)
-          .filter((l) => isText(l.catalog_object_id) && isText(l.uid))
-          .map((l) => ({
-            ...line(l, -1, l.gross_return_money),
-            of: isText(r.source_order_id) && isText(l.source_line_item_uid) ? `sq:${r.source_order_id}:${l.source_line_item_uid}` : 'none',
-          })),
-      ),
-    ];
-    await recordSales(db, String(store.id), sales);
+    if (token !== undefined) await recordSquareOrder(db, token, merchant, event.data.id, true);
   } catch {
     return new Response(null, { status: 500 });
   }
   return new Response(null);
+}
+
+async function recordSquareOrder(db: Client, token: string, merchant: string, orderId: string, withSources: boolean): Promise<void> {
+  const res = await fetch(`${squareHost()}/v2/orders/${encodeURIComponent(orderId)}`, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`Square answered ${res.status} for an order`);
+  const answer: unknown = await res.json();
+  const order = isRecord(answer) && isRecord(answer.order) ? answer.order : {};
+  if (order.state !== 'COMPLETED' || typeof order.location_id !== 'string') return;
+  const store = (
+    await db.execute({ sql: "SELECT id FROM stores WHERE register = 'square' AND register_merchant_id = ? AND register_location_id = ?", args: [merchant, order.location_id] })
+  ).rows[0];
+  if (!store) return;
+  const returns = records(order.returns);
+  const sources = [...new Set(returns.map((r) => r.source_order_id).filter(isText))].filter((o) => o !== orderId);
+  if (withSources) for (const source of sources) await recordSquareOrder(db, token, merchant, source, false);
+  const at = Date.parse(String(order.closed_at ?? '')) || Date.now();
+  const cents = (m: unknown) => (isRecord(m) ? Number(m.amount ?? 0) : 0);
+  const line = (l: Record<string, unknown>, sign: number, money: unknown): Sale => ({
+    id: `sq:${orderId}:${String(l.uid)}`,
+    itemId: isText(l.catalog_object_id) ? l.catalog_object_id : '',
+    qty: sign * Number(l.quantity),
+    cents: sign * cents(money),
+    at,
+  });
+  const sales = [
+    ...records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money)),
+    ...returns.flatMap((r) =>
+      records(r.return_line_items)
+        .filter((l) => isText(l.uid))
+        .map((l) => ({
+          ...line(l, -1, l.gross_return_money),
+          of: isText(r.source_order_id) && isText(l.source_line_item_uid) ? `sq:${r.source_order_id}:${l.source_line_item_uid}` : 'none',
+        })),
+    ),
+  ];
+  await recordSales(db, String(store.id), sales);
 }
 
 const CLOVER_PAID = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'];
@@ -635,11 +641,11 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
         const paidAt = Math.max(...times(order.payments, (p) => p.result === 'SUCCESS'));
         if (!Number.isFinite(paidAt)) continue;
         const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
-        const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items?expand=item`);
+        const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items`);
         const sales = records(lines)
           .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
           .flatMap((l) => {
-            const qty = isRecord(l.item) && l.item.priceType === 'PER_UNIT' && typeof l.unitQty === 'number' ? l.unitQty / 1000 : 1;
+            const qty = typeof l.unitQty === 'number' && l.unitQty > 0 ? l.unitQty / 1000 : 1;
             const sale = {
               id: `cl:${orderId}:${String(l.id)}`,
               itemId: isRecord(l.item) ? String(l.item.id) : '',
