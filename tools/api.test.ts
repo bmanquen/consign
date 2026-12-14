@@ -1,6 +1,7 @@
 // The REST API (src/server/api.ts) on its own, on an in-memory database: `bun test tools/`.
 // The UI tests (app.test.contract) cover the paths the app takes; these cover the server's refusals.
 import { createClient } from '@libsql/client';
+import { createHmac } from 'node:crypto';
 import { beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { handle, type Server } from '../src/server/api.ts';
 import { makeAuth } from '../src/server/auth.ts';
@@ -1697,6 +1698,143 @@ test('a Square store matches its location’s items by category or reporting cat
     await db.execute('UPDATE stores SET register_location_id = NULL');
     expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('unsynced');
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'V4', productId: '', count: 1 }] }, farm)).status).toBe(409);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const SQUARE_KEY = 'square-signature-key';
+const CLOVER_AUTH = 'clover-auth-code';
+const shelf = async () => Number((await db.execute("SELECT count FROM stock WHERE store_id = '1' AND product_id = 'p1'")).rows[0]?.count);
+const salesRows = async () => (await db.execute('SELECT id, quantity, price_cents FROM sales ORDER BY id')).rows.map((r) => [r.id, r.quantity, r.price_cents]);
+const sellsAt = async (register: 'square' | 'clover', expires: number | string) => {
+  Object.assign(process.env, { SQUARE_WEBHOOK_SIGNATURE_KEY: SQUARE_KEY, CLOVER_WEBHOOK_AUTH_CODE: CLOVER_AUTH, CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '', SQUARE_ENV: '' });
+  await addVendor('farm', 'farm@example.com');
+  await addStore('Co-op');
+  const [access, refresh] = [await seal(TOKEN_ENCRYPTION_KEY, 'tok'), await seal(TOKEN_ENCRYPTION_KEY, 'r1')];
+  await db.batch(
+    [
+      "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Eggs', 'farm')",
+      "INSERT INTO stock VALUES ('1', 'p1', 5)",
+      "INSERT INTO org_stores VALUES ('farm', '1')",
+      `INSERT INTO register_items VALUES ('1', '${register === 'square' ? 'V1' : 'I1'}', 'farm', 'p1', ${Date.parse('2026-06-01T00:00:00Z')})`,
+      register === 'square'
+        ? { sql: "INSERT INTO square_connections VALUES ('M1', ?, ?, ?, 0, '1')", args: [access, refresh, expires] }
+        : { sql: "INSERT INTO clover_connections VALUES ('M1', ?, ?, ?, 0, '1')", args: [access, refresh, expires] },
+      `UPDATE stores SET register = '${register}', register_merchant_id = 'M1', register_location_id = ${register === 'square' ? "'L1'" : 'NULL'} WHERE id = '1'`,
+    ],
+    'write',
+  );
+};
+const squareEvent = (orderId: string, signature?: string) => {
+  const body = JSON.stringify({ merchant_id: 'M1', type: 'order.updated', event_id: crypto.randomUUID(), data: { type: 'order_updated', id: orderId, object: { order_updated: { order_id: orderId, location_id: 'L1', state: 'COMPLETED' } } } });
+  const url = 'http://x/api/square/webhook';
+  const sig = signature ?? createHmac('sha256', SQUARE_KEY).update(url + body).digest('base64');
+  return handle(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-square-hmacsha256-signature': sig }, body }), db, server);
+};
+const cloverEvent = (body: unknown, auth = CLOVER_AUTH) =>
+  handle(new Request('http://x/api/clover/webhook', { method: 'POST', headers: { 'content-type': 'application/json', ...(auth && { 'x-clover-auth': auth }) }, body: JSON.stringify(body) }), db, server);
+const cloverOrders = (...ids: string[]) => ({ appId: 'app', merchants: { M1: ids.map((id) => ({ objectId: id, type: 'UPDATE', ts: 1 })) } });
+
+test('a Square sale lowers its vendor’s count once, a return raises it, and nothing else does', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const after = '2026-07-01T12:00:00Z';
+  const line = (uid: string, quantity: string, cents = 300) => ({ uid, catalog_object_id: 'V1', quantity, gross_sales_money: { amount: cents, currency: 'USD' } });
+  const orders: Record<string, unknown> = {
+    O1: { id: 'O1', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '2', 600), { uid: 'b', catalog_object_id: 'V9', quantity: '1' }, { uid: 'c', quantity: '1' }] },
+    O2: { id: 'O2', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '4', 1200)] },
+    R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ return_line_items: [{ uid: 'r', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
+    OPEN: { id: 'OPEN', location_id: 'L1', state: 'OPEN', line_items: [line('a', '1')] },
+    ELSEWHERE: { id: 'ELSEWHERE', location_id: 'L2', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1')] },
+    WEIGHED: { id: 'WEIGHED', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1.5')] },
+    OLD: { id: 'OLD', location_id: 'L1', state: 'COMPLETED', closed_at: '2026-05-01T12:00:00Z', line_items: [line('a', '1')] },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer tok');
+    const id = new URL(url).pathname.replace('/v2/orders/', '');
+    return id in orders ? Response.json({ order: orders[id] }) : new Response('{}', { status: 500 });
+  });
+  try {
+    expect((await squareEvent('O1', 'forged')).status).toBe(403);
+    expect(await shelf()).toBe(5);
+    expect((await squareEvent('O1')).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect((await squareEvent('O1')).status).toBe(200);
+    for (const id of ['OPEN', 'ELSEWHERE', 'WEIGHED']) expect((await squareEvent(id)).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect((await squareEvent('O2')).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    expect((await squareEvent('R1')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    expect((await squareEvent('OLD')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    expect((await squareEvent('DOWN')).status).toBe(500);
+    expect(await salesRows()).toEqual([['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a Clover sale lowers its vendor’s count once and a refunded line raises it, only with Clover’s auth code', async () => {
+  await sellsAt('clover', 0);
+  const created = Date.parse('2026-07-01T12:00:00Z');
+  const orders: Record<string, Record<string, unknown>> = {
+    C1: { id: 'C1', state: 'locked', createdTime: created, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300 }, { id: 'l2', item: { id: 'I1' }, price: 300, unitQty: 2000 }, { id: 'l3', item: { id: 'I9' }, price: 100 }] } },
+    C2: { id: 'C2', state: 'open', createdTime: created, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    const id = u.pathname.replace('/v3/merchants/M1/orders/', '');
+    expect(u.searchParams.get('expand')).toBe('lineItems');
+    return id in orders ? Response.json(orders[id]) : new Response('{}', { status: 404 });
+  });
+  try {
+    expect((await cloverEvent({ verificationCode: 'abc' }, '')).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:C1'), 'wrong')).status).toBe(401);
+    expect((await cloverEvent(cloverOrders('O:C1'), '')).status).toBe(401);
+    expect(await shelf()).toBe(5);
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:C2', 'I:I1'))).status).toBe(200);
+    expect(await shelf()).toBe(2);
+    expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
+    expect(await shelf()).toBe(2);
+    orders.C1 = { ...orders.C1, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300, refunded: true }, { id: 'l2', item: { id: 'I1' }, price: 300, unitQty: 2000 }] } };
+    expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect(await salesRows()).toEqual([['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('two Clover sales at once share one token refresh and both lower the count', async () => {
+  await sellsAt('clover', 1);
+  const created = Date.parse('2026-07-01T12:00:00Z');
+  let spent: Promise<void> | undefined;
+  const refreshes: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/refresh') {
+      refreshes.push(JSON.parse(String(init?.body)).refresh_token);
+      if (spent) {
+        await spent;
+        return new Response('{}', { status: 400 });
+      }
+      spent = new Promise((r) => setTimeout(r, 20));
+      await spent;
+      return Response.json({ access_token: 'new', refresh_token: 'r2', access_token_expiration: 4_102_444_800 });
+    }
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer new');
+    const id = u.pathname.replace('/v3/merchants/M1/orders/', '');
+    return Response.json({ id, state: 'locked', createdTime: created, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } });
+  });
+  try {
+    const statuses = (await Promise.all([cloverEvent(cloverOrders('O:A')), cloverEvent(cloverOrders('O:B'))])).map((r) => r.status);
+    expect(statuses).toEqual([200, 200]);
+    expect(refreshes).toEqual(['r1', 'r1']);
+    expect(await shelf()).toBe(3);
   } finally {
     globalThis.fetch = realFetch;
   }

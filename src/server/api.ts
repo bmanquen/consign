@@ -357,33 +357,44 @@ async function clover(req: Request, path: string, db: Client, signing: string): 
 }
 
 // A merchant's access token, refreshed first when it expires within a minute; undefined when not connected.
-// shortcut: two reads refreshing at once both spend the single-use refresh token and one fails; serialize refreshes when sales sync runs on a schedule.
-async function cloverToken(db: Client, merchantId: string) {
-  const row = (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
-  if (!row) return undefined;
+async function cloverToken(db: Client, merchantId: string): Promise<string | undefined> {
   const key = tokenEncryptionKey();
   if (!key) throw new Error('TOKEN_ENCRYPTION_KEY is not set on the server');
-  const expires = Number(row.expires_at);
-  if (expires === 0 || expires * 1000 > Date.now() + 60_000) return unseal(key, String(row.access_token));
+  const read = async () => (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
+  const fresh = (r: Record<string, unknown>) => Number(r.expires_at) === 0 || Number(r.expires_at) * 1000 > Date.now() + 60_000;
+  const row = await read();
+  if (!row) return undefined;
+  if (fresh(row)) return unseal(key, String(row.access_token));
   const t = await cloverPost('/oauth/v2/refresh', { client_id: process.env.CLOVER_APP_ID ?? '', refresh_token: await unseal(key, String(row.refresh_token)) });
-  if (!t) throw new Error('Clover refused the refresh token');
-  await saveClover(db, key, merchantId, t);
-  return t.access_token;
+  if (t) {
+    await saveClover(db, key, merchantId, t);
+    return t.access_token;
+  }
+  for (let tries = 0; tries < 10; tries++) {
+    await new Promise((r) => setTimeout(r, 300));
+    const saved = await read();
+    if (saved && fresh(saved)) return unseal(key, String(saved.access_token));
+  }
+  throw new Error('Clover refused the refresh token');
 }
 
 // Clover's JSON, read field by field below.
 type Json = any;
+async function cloverGet(token: string, path: string) {
+  const url = cloverHosts().api + path;
+  let res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  // Clover caps requests per token (the sandbox answers 429 to even three at once): wait and retry.
+  for (let wait = 1000; res.status === 429 && wait <= 4000; wait *= 2) {
+    await new Promise((r) => setTimeout(r, wait));
+    res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  }
+  return res;
+}
 // Every page of a Clover list (1000 a page, its most).
 async function cloverAll(token: string, path: string): Promise<Json[]> {
   const out = [];
   for (let offset = 0; ; offset += 1000) {
-    const url = `${cloverHosts().api}${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`;
-    let res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-    // Clover caps requests per token (the sandbox answers 429 to even three at once): wait and retry.
-    for (let wait = 1000; res.status === 429 && wait <= 4000; wait *= 2) {
-      await new Promise((r) => setTimeout(r, wait));
-      res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-    }
+    const res = await cloverGet(token, `${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`);
     if (!res.ok) throw new Error(`Clover answered ${res.status} for ${path}`);
     const elements: Json[] = (await res.json()).elements ?? [];
     out.push(...elements);
@@ -517,6 +528,115 @@ async function storeCatalog(db: Client, store: string): Promise<CatalogItem[] | 
   const { categories, items } = await cloverCatalog(token, merchant);
   const named = new Map(categories.map((c) => [c.id, c.name]));
   return items.map((i) => ({ id: i.id, name: i.name, categories: i.categoryIds.map((c) => named.get(c) ?? '').filter(Boolean) }));
+}
+
+type Sale = { id: string; itemId: string; qty: number; cents: number; at: number };
+async function recordSales(db: Client, store: string, sales: Sale[]) {
+  const product = '(SELECT product_id FROM register_items WHERE store_id = ?1 AND item_id = ?2)';
+  const linked = (since: string) =>
+    `EXISTS (SELECT 1 FROM register_items r JOIN org_stores l ON l.org_id = r.org_id AND l.store_id = r.store_id WHERE r.store_id = ?1 AND r.item_id = ?2${since})`;
+  const lowers = `${linked(' AND r.confirmed_at <= ?6')} AND NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?3)`;
+  const now = Date.now();
+  const writes = sales
+    .filter((s) => Number.isInteger(s.qty) && s.qty !== 0)
+    .flatMap((s) => [
+      { sql: `INSERT INTO stock SELECT ?1, ${product}, max(0, ?4) WHERE ${lowers} ON CONFLICT DO UPDATE SET count = min(?5, max(0, count + ?4))`, args: [store, s.itemId, s.id, -s.qty, MAX_COUNT, s.at] },
+      { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ?4, ?5 WHERE ${lowers}`, args: [store, s.itemId, s.id, -s.qty, now, s.at] },
+      { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${product}, ?4, ?5, ?6 WHERE ${linked('')}`, args: [store, s.itemId, s.id, s.qty, s.cents, s.at] },
+    ]);
+  if (writes.length) await db.batch(writes, 'write');
+}
+
+async function squareWebhook(req: Request, db: Client): Promise<Response> {
+  const key = process.env.SQUARE_WEBHOOK_SIGNATURE_KEY;
+  if (!key) return new Response('Square webhooks aren’t set up on this server.', { status: 500 });
+  const body = await req.text();
+  const expected = createHmac('sha256', key).update(req.url + body).digest('base64');
+  if (!timingSafeEqual(sha(req.headers.get('x-square-hmacsha256-signature') ?? ''), sha(expected))) return new Response(null, { status: 403 });
+  const event: unknown = (() => { try { return JSON.parse(body); } catch { return null; } })();
+  if (!isRecord(event) || !isKey(event.merchant_id) || typeof event.type !== 'string' || !event.type.startsWith('order.') || !isRecord(event.data) || !isText(event.data.id)) return new Response(null);
+  const [merchant, orderId] = [event.merchant_id, event.data.id];
+  try {
+    const token = await squareToken(db, merchant);
+    if (token === undefined) return new Response(null);
+    const res = await fetch(`${squareHost()}/v2/orders/${encodeURIComponent(orderId)}`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error(`Square answered ${res.status} for an order`);
+    const answer: unknown = await res.json();
+    const order = isRecord(answer) && isRecord(answer.order) ? answer.order : {};
+    if (order.state !== 'COMPLETED' || typeof order.location_id !== 'string') return new Response(null);
+    const store = (
+      await db.execute({ sql: "SELECT id FROM stores WHERE register = 'square' AND register_merchant_id = ? AND register_location_id = ?", args: [merchant, order.location_id] })
+    ).rows[0];
+    if (!store) return new Response(null);
+    const at = Date.parse(String(order.closed_at ?? '')) || Date.now();
+    const cents = (m: unknown) => (isRecord(m) ? Number(m.amount ?? 0) : 0);
+    const line = (l: Record<string, unknown>, sign: number, money: unknown): Sale => ({
+      id: `sq:${orderId}:${String(l.uid)}`,
+      itemId: String(l.catalog_object_id),
+      qty: sign * Number(l.quantity),
+      cents: sign * cents(money),
+      at,
+    });
+    const sales = [
+      ...records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money)),
+      ...records(order.returns)
+        .flatMap((r) => records(r.return_line_items))
+        .filter((l) => isText(l.catalog_object_id) && isText(l.uid))
+        .map((l) => line(l, -1, l.gross_return_money)),
+    ];
+    await recordSales(db, String(store.id), sales);
+  } catch {
+    return new Response(null, { status: 500 });
+  }
+  return new Response(null);
+}
+
+async function cloverWebhook(req: Request, db: Client): Promise<Response> {
+  const body: unknown = await req.json().catch(() => null);
+  if (!isRecord(body)) return new Response(null, { status: 400 });
+  if (typeof body.verificationCode === 'string' && !('merchants' in body)) {
+    console.log(`Clover webhook verification code: ${body.verificationCode}`);
+    return new Response(null);
+  }
+  const code = process.env.CLOVER_WEBHOOK_AUTH_CODE;
+  if (!code) return new Response('Clover webhooks aren’t set up on this server.', { status: 500 });
+  if (!timingSafeEqual(sha(req.headers.get('x-clover-auth') ?? ''), sha(code))) return new Response(null, { status: 401 });
+  const merchants = isRecord(body.merchants) ? Object.entries(body.merchants) : [];
+  try {
+    for (const [merchant, updates] of merchants) {
+      const orderIds = [...new Set(records(updates).map((u) => String(u.objectId)).filter((o) => o.startsWith('O:')).map((o) => o.slice(2)))].filter(isKey);
+      const store = (await db.execute({ sql: "SELECT id FROM stores WHERE register = 'clover' AND register_merchant_id = ?", args: [merchant] })).rows[0];
+      if (!isKey(merchant) || !orderIds.length || !store) continue;
+      const token = await cloverToken(db, merchant);
+      if (token === undefined) continue;
+      for (const orderId of orderIds) {
+        const res = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}?expand=lineItems`);
+        if (res.status === 404) continue;
+        if (!res.ok) throw new Error(`Clover answered ${res.status} for an order`);
+        const order: unknown = await res.json();
+        if (!isRecord(order) || order.state !== 'locked') continue;
+        const lines = isRecord(order.lineItems) ? records(order.lineItems.elements) : [];
+        const sales = lines
+          .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
+          .flatMap((l) => {
+            const qty = typeof l.unitQty === 'number' ? l.unitQty / 1000 : 1;
+            const sale = {
+              id: `cl:${orderId}:${String(l.id)}`,
+              itemId: isRecord(l.item) ? String(l.item.id) : '',
+              qty,
+              cents: Math.round(Number(l.price ?? 0) * qty),
+              at: Number(order.createdTime) || Date.now(),
+            };
+            const refunded = l.refunded === true || order.paymentState === 'REFUNDED';
+            return refunded ? [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: Date.now() }] : [sale];
+          });
+        await recordSales(db, String(store.id), sales);
+      }
+    }
+  } catch {
+    return new Response(null, { status: 500 });
+  }
+  return new Response(null);
 }
 
 const tidy = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -790,6 +910,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   const signing = server.auth.options.secret;
   if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db, signing);
   if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db, signing);
+  if (req.method === 'POST' && path === '/square/webhook') return squareWebhook(req, db);
+  if (req.method === 'POST' && path === '/clover/webhook') return cloverWebhook(req, db);
   if (req.method === 'POST' && (path === '/signup/code' || path === '/signup')) return signUp(req, path, db, server);
   if (req.method === 'GET' && path.startsWith('/invites/')) {
     const invite = await invited(db, path.slice('/invites/'.length));
