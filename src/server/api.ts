@@ -591,6 +591,7 @@ async function squareWebhook(req: Request, db: Client): Promise<Response> {
   return new Response(null);
 }
 
+const CLOVER_PAID = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'];
 async function cloverWebhook(req: Request, db: Client): Promise<Response> {
   const body: unknown = await req.json().catch(() => null);
   if (!isRecord(body)) return new Response(null, { status: 400 });
@@ -610,13 +611,18 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
       const token = await cloverToken(db, merchant);
       if (token === undefined) continue;
       for (const orderId of orderIds) {
-        const res = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}?expand=lineItems`);
+        const res = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}?expand=payments,refunds`);
         if (res.status === 404) continue;
         if (!res.ok) throw new Error(`Clover answered ${res.status} for an order`);
         const order: unknown = await res.json();
-        if (!isRecord(order) || order.state !== 'locked') continue;
-        const lines = isRecord(order.lineItems) ? records(order.lineItems.elements) : [];
-        const sales = lines
+        if (!isRecord(order) || !CLOVER_PAID.includes(String(order.paymentState))) continue;
+        const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
+          (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.createdTime)).filter((t) => t > 0);
+        const paidAt = Math.min(...times(order.payments, (p) => p.result === 'SUCCESS'));
+        if (!Number.isFinite(paidAt)) continue;
+        const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
+        const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items`);
+        const sales = records(lines)
           .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
           .flatMap((l) => {
             const qty = typeof l.unitQty === 'number' ? l.unitQty / 1000 : 1;
@@ -625,10 +631,10 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
               itemId: isRecord(l.item) ? String(l.item.id) : '',
               qty,
               cents: Math.round(Number(l.price ?? 0) * qty),
-              at: Number(order.createdTime) || Date.now(),
+              at: paidAt,
             };
             const refunded = l.refunded === true || order.paymentState === 'REFUNDED';
-            return refunded ? [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: Date.now() }] : [sale];
+            return refunded ? [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: refundedAt }] : [sale];
           });
         await recordSales(db, String(store.id), sales);
       }

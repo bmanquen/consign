@@ -1776,33 +1776,51 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
   }
 });
 
-test('a Clover sale lowers its vendor’s count once and a refunded line raises it, only with Clover’s auth code', async () => {
+const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: number; refunded?: number; lines: Record<string, unknown>[] }>) =>
+  asFetch(async (url) => {
+    const u = new URL(url);
+    const [, id, rest] = u.pathname.match(/^\/v3\/merchants\/M1\/orders\/([^/]+)(\/line_items)?$/) ?? [];
+    const order = id ? orders[id] : undefined;
+    if (!order) return new Response('{}', { status: 404 });
+    if (rest) return Response.json({ elements: Number(u.searchParams.get('offset')) ? [] : order.lines });
+    expect(u.searchParams.get('expand')).toBe('payments,refunds');
+    return Response.json({
+      id,
+      state: 'locked',
+      paymentState: order.paymentState,
+      createdTime: Date.parse('2026-05-01T00:00:00Z'),
+      payments: { elements: order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid }] : [] },
+      refunds: { elements: order.refunded ? [{ createdTime: order.refunded }] : [] },
+    });
+  });
+
+test('a paid Clover sale lowers its vendor’s count once, a refunded line raises it, only with Clover’s auth code', async () => {
   await sellsAt('clover', 0);
-  const created = Date.parse('2026-07-01T12:00:00Z');
-  const orders: Record<string, Record<string, unknown>> = {
-    C1: { id: 'C1', state: 'locked', createdTime: created, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300 }, { id: 'l2', item: { id: 'I1' }, price: 300, unitQty: 2000 }, { id: 'l3', item: { id: 'I9' }, price: 100 }] } },
-    C2: { id: 'C2', state: 'open', createdTime: created, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } },
+  const [before, after, later] = ['2026-05-15T00:00:00Z', '2026-07-01T12:00:00Z', '2026-07-02T12:00:00Z'].map(Date.parse);
+  const eggs = (id: string, more: Record<string, unknown> = {}) => ({ id, item: { id: 'I1' }, price: 300, ...more });
+  const orders: Parameters<typeof cloverAnswers>[0] = {
+    C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
+    UNPAID: { paymentState: 'OPEN', lines: [eggs('l1')] },
+    EARLY: { paymentState: 'REFUNDED', paid: before, refunded: before, lines: [eggs('l1', { refunded: true })] },
+    MANY: { paymentState: 'PAID', paid: after, lines: [...Array.from({ length: 150 }, (_, n) => ({ id: `x${n}`, item: { id: 'I9' }, price: 1 })), eggs('last')] },
   };
   const realFetch = globalThis.fetch;
-  globalThis.fetch = asFetch(async (url) => {
-    const u = new URL(url);
-    const id = u.pathname.replace('/v3/merchants/M1/orders/', '');
-    expect(u.searchParams.get('expand')).toBe('lineItems');
-    return id in orders ? Response.json(orders[id]) : new Response('{}', { status: 404 });
-  });
+  globalThis.fetch = cloverAnswers(orders);
   try {
     expect((await cloverEvent({ verificationCode: 'abc' }, '')).status).toBe(200);
     expect((await cloverEvent(cloverOrders('O:C1'), 'wrong')).status).toBe(401);
     expect((await cloverEvent(cloverOrders('O:C1'), '')).status).toBe(401);
     expect(await shelf()).toBe(5);
-    expect((await cloverEvent(cloverOrders('O:C1', 'O:C2', 'I:I1'))).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'I:I1'))).status).toBe(200);
     expect(await shelf()).toBe(2);
     expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
     expect(await shelf()).toBe(2);
-    orders.C1 = { ...orders.C1, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300, refunded: true }, { id: 'l2', item: { id: 'I1' }, price: 300, unitQty: 2000 }] } };
+    orders.C1 = { ...orders.C1, paymentState: 'PARTIALLY_REFUNDED', refunded: later, lines: [eggs('l1', { refunded: true }), eggs('l2', { unitQty: 2000 })] };
     expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
     expect(await shelf()).toBe(3);
-    expect(await salesRows()).toEqual([['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600]]);
+    expect((await cloverEvent(cloverOrders('O:MANY'))).status).toBe(200);
+    expect(await shelf()).toBe(2);
+    expect(await salesRows()).toEqual([['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300]]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1810,7 +1828,8 @@ test('a Clover sale lowers its vendor’s count once and a refunded line raises 
 
 test('two Clover sales at once share one token refresh and both lower the count', async () => {
   await sellsAt('clover', 1);
-  const created = Date.parse('2026-07-01T12:00:00Z');
+  const sold = { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] };
+  const orders = cloverAnswers({ A: sold, B: sold });
   let spent: Promise<void> | undefined;
   const refreshes: string[] = [];
   const realFetch = globalThis.fetch;
@@ -1827,8 +1846,7 @@ test('two Clover sales at once share one token refresh and both lower the count'
       return Response.json({ access_token: 'new', refresh_token: 'r2', access_token_expiration: 4_102_444_800 });
     }
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer new');
-    const id = u.pathname.replace('/v3/merchants/M1/orders/', '');
-    return Response.json({ id, state: 'locked', createdTime: created, lineItems: { elements: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } });
+    return orders(url, init);
   });
   try {
     const statuses = (await Promise.all([cloverEvent(cloverOrders('O:A')), cloverEvent(cloverOrders('O:B'))])).map((r) => r.status);
