@@ -1840,8 +1840,8 @@ const storeCounts = async () => (await db.execute("SELECT s.name, k.count FROM s
 test('a Square return waits for Square to record where it was shelved, and after an hour counts at its order’s store', async () => {
   await sellsAtAnnexToo();
   const after = '2026-07-01T12:00:00Z';
-  const returned = (id: string, refund: string, created: number) => ({
-    id, location_id: 'L1', state: 'COMPLETED', closed_at: after, created_at: new Date(created).toISOString(), refunds: [{ id: refund }],
+  const returned = (id: string, refund: string, closed: number) => ({
+    id, location_id: 'L1', state: 'COMPLETED', created_at: new Date(Date.now() - 3 * 3_600_000).toISOString(), closed_at: new Date(closed).toISOString(), refunds: [{ id: refund }],
     returns: [{ source_order_id: 'O', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
   });
   const orders: Record<string, unknown> = {

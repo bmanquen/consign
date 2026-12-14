@@ -632,7 +632,7 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
   );
   const shelvedAt = await squareReturnLocations(token, order, returned.map((r) => r.itemId).filter(isText));
   const unshelved = returned.some((r) => isText(r.itemId) && !shelvedAt.has(r.itemId));
-  if (unshelved && records(order.refunds).length && Date.now() - time(order.created_at) < 3_600_000) throw new Error('Square hasn’t recorded where the return was shelved yet');
+  if (unshelved && records(order.refunds).length && Date.now() - (time(order.closed_at) || time(order.updated_at) || time(order.created_at)) < 3_600_000) throw new Error('Square hasn’t recorded where the return was shelved yet');
   const returnStore = (r: Sale) => {
     const location = shelvedAt.get(r.itemId);
     return location === undefined ? store : stores.get(location);
