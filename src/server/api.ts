@@ -636,7 +636,7 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
     return location === undefined ? store : stores.get(location);
   };
   const lines = records(order.line_items).filter((l) => isText(l.catalog_object_id) && isText(l.uid)).map((l) => line(l, 1, l.gross_sales_money));
-  await applyOrder(db, `sq:${orderId}`, Number(order.version) || 0, async (tx) => {
+  await applyOrder(db, `sq:${orderId}`, time(order.updated_at), async (tx) => {
     if (sold)
       return [
         ...returned.flatMap((r) => {
@@ -672,7 +672,9 @@ async function squareReturnLocations(token: string, order: Record<string, unknow
     if (!isRecord(page)) break;
     for (const change of records(page.changes)) {
       const a = change.adjustment;
-      if (isRecord(a) && isText(a.refund_id) && refunds.has(a.refund_id) && isText(a.catalog_object_id) && isText(a.location_id)) located.set(a.catalog_object_id, a.location_id);
+      if (!isRecord(a) || !isText(a.refund_id) || !refunds.has(a.refund_id) || !isText(a.catalog_object_id)) continue;
+      const shelf = a.to_location_id ?? a.location_id;
+      if (isText(shelf)) located.set(a.catalog_object_id, shelf);
     }
     cursor = isText(page.cursor) ? page.cursor : undefined;
   } while (cursor);

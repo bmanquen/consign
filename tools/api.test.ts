@@ -1796,7 +1796,7 @@ const squareOrders = (orders: Record<string, unknown>, changes: unknown[] = []) 
 test('a paid Square pickup order lowers the count before it is picked up, and cancelling it gives it back', async () => {
   await sellsAt('square', '2099-01-01T00:00:00Z');
   const line = { uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_sales_money: { amount: 300 } };
-  const pickup = { id: 'P', location_id: 'L1', state: 'OPEN', version: 2, line_items: [line], tenders: [{ created_at: '2026-07-01T12:00:00Z' }], net_amount_due_money: { amount: 0 } };
+  const pickup = { id: 'P', location_id: 'L1', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line], tenders: [{ created_at: '2026-07-01T12:00:00Z' }], net_amount_due_money: { amount: 0 } };
   const orders: Record<string, unknown> = { P: pickup, DUE: { ...pickup, id: 'DUE', net_amount_due_money: { amount: 300 } } };
   const realFetch = globalThis.fetch;
   globalThis.fetch = squareOrders(orders);
@@ -1804,14 +1804,19 @@ test('a paid Square pickup order lowers the count before it is picked up, and ca
     expect((await squareEvent('P')).status).toBe(200);
     expect((await squareEvent('DUE')).status).toBe(200);
     expect(await shelf()).toBe(4);
-    orders.P = { ...pickup, state: 'COMPLETED', version: 3, closed_at: '2026-07-02T12:00:00Z' };
+    orders.P = { ...pickup, state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', closed_at: '2026-07-02T12:00:00Z' };
     expect((await squareEvent('P')).status).toBe(200);
     expect(await shelf()).toBe(4);
-    orders.P = { ...pickup, state: 'CANCELED', version: 3 };
+    orders.P = { ...pickup, state: 'CANCELED', updated_at: '2026-07-02T12:00:00Z' };
     expect((await squareEvent('P')).status).toBe(200);
     expect(await shelf()).toBe(5);
     orders.P = pickup;
     expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.Q = { ...pickup, id: 'Q', state: 'CANCELED', updated_at: '2026-07-02T12:00:00Z' };
+    expect((await squareEvent('Q')).status).toBe(200);
+    orders.Q = { ...pickup, id: 'Q' };
+    expect((await squareEvent('Q')).status).toBe(200);
     expect(await shelf()).toBe(5);
   } finally {
     globalThis.fetch = realFetch;
@@ -1831,15 +1836,17 @@ test('a Square return made at another location raises that store’s count', asy
   );
   const after = '2026-07-01T12:00:00Z';
   const orders: Record<string, unknown> = {
-    O: { id: 'O', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_sales_money: { amount: 300 } }] },
+    O: { id: 'O', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ uid: 'a', catalog_object_id: 'V1', quantity: '2', gross_sales_money: { amount: 600 } }] },
     R: {
       id: 'R', location_id: 'L1', state: 'COMPLETED', closed_at: after, refunds: [{ id: 'RF1' }],
       returns: [{ source_order_id: 'O', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
     },
   };
+  orders.R2 = { ...(orders.R ?? {}), id: 'R2', refunds: [{ id: 'RF2' }] };
   const moved = [
     { type: 'ADJUSTMENT', adjustment: { refund_id: 'OTHER', location_id: 'L1', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
-    { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF1', location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
+    { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF1', from_location_id: 'L2', to_location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
+    { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF2', location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
   ];
   const counts = async () => (await db.execute("SELECT s.name, k.count FROM stock k JOIN stores s ON s.id = k.store_id WHERE k.product_id = 'p1' ORDER BY s.name")).rows.map((r) => [r.name, r.count]);
   const realFetch = globalThis.fetch;
@@ -1848,7 +1855,8 @@ test('a Square return made at another location raises that store’s count', asy
     expect((await squareEvent('O')).status).toBe(200);
     expect((await squareEvent('R')).status).toBe(200);
     expect((await squareEvent('R')).status).toBe(200);
-    expect(await counts()).toEqual([['Annex', 6], ['Co-op', 4]]);
+    expect((await squareEvent('R2')).status).toBe(200);
+    expect(await counts()).toEqual([['Annex', 7], ['Co-op', 3]]);
   } finally {
     globalThis.fetch = realFetch;
   }
