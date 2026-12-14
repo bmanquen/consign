@@ -637,14 +637,18 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
       const token = await cloverToken(db, merchant);
       if (token === undefined) continue;
       for (const orderId of orderIds) {
-        const res = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}?expand=payments,refunds`);
+        const res = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}?expand=payments.lineItemPayments,refunds`);
         if (res.status === 404) continue;
         if (!res.ok) throw new Error(`Clover answered ${res.status} for an order`);
         const order: unknown = await res.json();
         if (!isRecord(order) || !CLOVER_PAID.includes(String(order.paymentState))) continue;
         const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
           (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
-        const paidAt = Math.min(...times(order.payments, (p) => p.result === 'SUCCESS'));
+        const paid = (p: Record<string, unknown>) => p.result === 'SUCCESS';
+        const paidAt = Math.min(...times(order.payments, paid));
+        const pays = (line: unknown) => (p: Record<string, unknown>) =>
+          paid(p) && isRecord(p.lineItemPayments) && records(p.lineItemPayments.elements).some((e) => e.lineItemId === line || (isRecord(e.lineItem) && e.lineItem.id === line));
+        const linePaidAt = (line: unknown) => Math.min(...times(order.payments, pays(line)));
         if (!Number.isFinite(paidAt)) continue;
         const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
         const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items`);
@@ -660,7 +664,7 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
               itemId: isRecord(l.item) ? String(l.item.id) : '',
               qty,
               cents: Math.round(Number(l.price ?? 0) * qty),
-              at: Math.max(paidAt, Number(l.createdTime) || 0),
+              at: Math.max(Number.isFinite(linePaidAt(l.id)) ? linePaidAt(l.id) : paidAt, Number(l.createdTime) || 0),
             };
             return { sale, back: l.refunded === true || l.exchanged === true || order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED' };
           });

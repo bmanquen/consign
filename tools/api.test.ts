@@ -1796,7 +1796,7 @@ const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: num
     if (!order) return new Response('{}', { status: 404 });
     if (rest) return Response.json({ elements: Number(u.searchParams.get('offset')) ? [] : order.lines });
     if (!u.searchParams.get('expand')) return Response.json({ id, modifiedTime: modified() });
-    expect(u.searchParams.get('expand')).toBe('payments,refunds');
+    expect(u.searchParams.get('expand')).toBe('payments.lineItemPayments,refunds');
     return Response.json({
       id,
       modifiedTime: modified(),
@@ -1817,6 +1817,14 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     UNPAID: { paymentState: 'OPEN', lines: [eggs('l1')] },
     EARLY: { paymentState: 'REFUNDED', paid: before, refunded: before, lines: [eggs('l1', { refunded: true })] },
     SWAPPED: { paymentState: 'PAID', paid: before, lines: [eggs('old', { exchanged: true, createdTime: before }), eggs('new', { createdTime: after })] },
+    SPLIT: {
+      paymentState: 'PAID',
+      payments: [
+        { result: 'SUCCESS', createdTime: before, lineItemPayments: { elements: [{ lineItem: { id: 'a' } }] } },
+        { result: 'SUCCESS', createdTime: after, lineItemPayments: { elements: [{ lineItem: { id: 'b' } }] } },
+      ],
+      lines: [{ id: 'a', item: { id: 'I9' }, price: 100, createdTime: before }, eggs('b', { createdTime: before })],
+    },
     TOPPED: { paymentState: 'PAID', paid: before, payments: [{ result: 'SUCCESS', createdTime: before }, { result: 'SUCCESS', createdTime: after }], lines: [eggs('first', { createdTime: before })] },
     OFFLINE: { paymentState: 'PAID', paid: after, offline: before, lines: [eggs('l1')] },
     MANY: { paymentState: 'PAID', paid: after, lines: [...Array.from({ length: 150 }, (_, n) => ({ id: `x${n}`, item: { id: 'I9' }, price: 1 })), eggs('last')] },
@@ -1828,21 +1836,22 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     expect((await cloverEvent(cloverOrders('O:C1'), 'wrong')).status).toBe(401);
     expect((await cloverEvent(cloverOrders('O:C1'), '')).status).toBe(401);
     expect(await shelf()).toBe(5);
-    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'O:OFFLINE', 'O:SWAPPED', 'O:TOPPED', 'I:I1'))).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'O:OFFLINE', 'O:SWAPPED', 'O:TOPPED', 'O:SPLIT', 'I:I1'))).status).toBe(200);
     expect(await shelf()).toBe(0);
     expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
     expect(await shelf()).toBe(0);
+    await db.execute("UPDATE stock SET count = 3");
     const lowered = (await db.execute("SELECT id FROM stock_changes WHERE id LIKE 'cl:%' ORDER BY id")).rows.map((r) => r.id);
-    expect(lowered).toEqual(['cl:C1:l1', 'cl:C1:l2', 'cl:C1:l4', 'cl:SWAPPED:new']);
+    expect(lowered).toEqual(['cl:C1:l1', 'cl:C1:l2', 'cl:C1:l4', 'cl:SPLIT:b', 'cl:SWAPPED:new']);
     orders.C1 = { ...orders.C1, paymentState: 'PARTIALLY_REFUNDED', refunded: later, lines: [eggs('l1', { refunded: true }), ...orders.C1.lines.slice(1)] };
     orders.EARLY = { ...orders.EARLY, refunded: later };
     expect((await cloverEvent(cloverOrders('O:C1', 'O:EARLY'))).status).toBe(200);
-    expect(await shelf()).toBe(1);
+    expect(await shelf()).toBe(4);
     expect((await cloverEvent(cloverOrders('O:MANY'))).status).toBe(200);
-    expect(await shelf()).toBe(0);
+    expect(await shelf()).toBe(3);
     expect(await salesRows()).toEqual([
       ['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:C1:l4', 1, 300],
-      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300], ['cl:SWAPPED:new', 1, 300], ['cl:SWAPPED:old', 1, 300], ['cl:SWAPPED:old:refund', -1, -300], ['cl:TOPPED:first', 1, 300],
+      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300], ['cl:SPLIT:b', 1, 300], ['cl:SWAPPED:new', 1, 300], ['cl:SWAPPED:old', 1, 300], ['cl:SWAPPED:old:refund', -1, -300], ['cl:TOPPED:first', 1, 300],
     ]);
   } finally {
     globalThis.fetch = realFetch;
