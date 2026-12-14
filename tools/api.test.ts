@@ -1826,10 +1826,24 @@ test('a paid Square pickup order lowers the count before it is picked up, and a 
     orders.S = { ...paid, id: 'S', state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', line_items: [line('b', '2')], fulfillments: split('FAILED') };
     expect((await squareEvent('S')).status).toBe(200);
     expect(await shelf()).toBe(4);
+    const refund = (id: string, source: string, uid: string) => ({
+      id, location_id: 'L1', state: 'COMPLETED', closed_at: '2026-07-03T12:00:00Z',
+      returns: [{ source_order_id: source, return_line_items: [{ uid: 'r', source_line_item_uid: uid, catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
+    });
+    orders.RS = refund('RS', 'S', 'b');
+    expect((await squareEvent('RS')).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    orders.RS2 = refund('RS2', 'S', 'b');
+    expect((await squareEvent('RS2')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    await db.execute('UPDATE stock SET count = 4');
     const twice = { uid: 'f1', type: 'SHIPMENT', line_item_application: 'ENTRY_LIST', entries: [{ line_item_uid: 'c', quantity: '1' }, { line_item_uid: 'c', quantity: '2' }] };
     orders.T = { ...paid, id: 'T', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line('c', '3')], fulfillments: [{ ...twice, state: 'PROPOSED' }] };
     expect((await squareEvent('T')).status).toBe(200);
     expect(await shelf()).toBe(1);
+    orders.RT = refund('RT', 'T', 'c');
+    expect((await squareEvent('RT')).status).toBe(200);
+    expect(await shelf()).toBe(2);
     orders.T = { ...paid, id: 'T', state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', line_items: [line('c', '3')], fulfillments: [{ ...twice, state: 'CANCELED' }] };
     expect((await squareEvent('T')).status).toBe(200);
     expect(await shelf()).toBe(4);

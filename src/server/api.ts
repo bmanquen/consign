@@ -544,11 +544,15 @@ function salesWrites(store: string, sales: Sale[]): InStatement[] {
   const now = Date.now();
   const count = (product: string) => `coalesce((SELECT count FROM stock WHERE store_id = ?1 AND product_id = ${product}), 0)`;
   const undone = 'coalesce((SELECT sum(c.delta) FROM stock_changes c JOIN sales s ON s.id = c.id WHERE s.of = ?7), 0)';
+  const reversed = (cancels: boolean) => `coalesce((SELECT -sum(quantity) FROM sales WHERE of = ?7 AND id ${cancels ? '' : 'NOT '}LIKE '%:cancel:%'), 0)`;
+  const [cancelled, returned] = [reversed(true), reversed(false)];
+  const share = (s: Sale) =>
+    s.id.includes(':cancel:') ? `max(${cancelled} + ?4, ${returned}) - max(${cancelled}, ${returned})` : `max(${cancelled}, ${returned} + ?4) - max(${cancelled}, ${returned})`;
   return sales
     .filter((s) => Number.isInteger(s.qty) && s.qty !== 0)
     .flatMap((s) => {
       const { product, when } = changes(s);
-      const delta = s.of === undefined ? `max(?4, -${count(product)})` : `max(0, min(?4, -(SELECT delta FROM stock_changes WHERE id = ?7) - ${undone}, ?5 - ${count(product)}))`;
+      const delta = s.of === undefined ? `max(?4, -${count(product)})` : `max(0, min(${share(s)}, -(SELECT delta FROM stock_changes WHERE id = ?7) - ${undone}, ?5 - ${count(product)}))`;
       const recorded = s.of === undefined ? mapped : `coalesce(${sold}, ${mapped})`;
       const args = [store, s.itemId, s.id, -s.qty, MAX_COUNT, s.at, s.of ?? ''];
       return [
