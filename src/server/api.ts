@@ -631,6 +631,8 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
       })),
   );
   const shelvedAt = await squareReturnLocations(token, order, returned.map((r) => r.itemId).filter(isText));
+  const unshelved = returned.some((r) => isText(r.itemId) && !shelvedAt.has(r.itemId));
+  if (unshelved && records(order.refunds).length && Date.now() - time(order.created_at) < 3_600_000) throw new Error('Square hasn’t recorded where the return was shelved yet');
   const returnStore = (r: Sale) => {
     const location = shelvedAt.get(r.itemId);
     return location === undefined ? store : stores.get(location);
@@ -710,22 +712,25 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
 
 async function reconcileCloverOrder(db: Client, token: string, merchant: string, store: string, orderId: string): Promise<void> {
   const path = `/v3/merchants/${merchant}/orders/${orderId}`;
-  const res = await cloverGet(token, `${path}?expand=payments.lineItemPayments,refunds`);
+  const res = await cloverGet(token, `${path}?expand=refunds`);
   if (!res.ok && res.status !== 404) throw new Error(`Clover answered ${res.status} for an order`);
   const found: unknown = res.ok ? await res.json() : {};
   const order = isRecord(found) ? found : {};
-  const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
-    (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
+  const payments = res.ok ? records(await cloverAll(token, `${path}/payments`)) : [];
+  const lines = res.ok ? await cloverAll(token, `${path}/line_items?expand=payments`) : [];
+  const times = (list: Record<string, unknown>[], ok: (p: Record<string, unknown>) => boolean) =>
+    list.filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
+  const elements = (v: unknown) => records(isRecord(v) ? v.elements : v);
   const succeeded = (p: Record<string, unknown>) => p.result === 'SUCCESS';
-  const paidAt = Math.min(...times(order.payments, succeeded));
+  const paidAt = Math.min(...times(payments, succeeded));
   const paid = order.testMode !== true && CLOVER_PAID.includes(String(order.paymentState)) && Number.isFinite(paidAt);
-  const covers = (line: string) => (p: Record<string, unknown>) =>
-    succeeded(p) && isRecord(p.lineItemPayments) && records(p.lineItemPayments.elements).some((e) => e.id === line);
-  const coveredAt = (line: string) => Math.max(...times(order.payments, covers(line)));
-  const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
+  const coveredAt = (l: Record<string, unknown>) => {
+    const by = new Set(elements(l.payments).map((p) => p.id));
+    return Math.max(...times(payments, (p) => succeeded(p) && by.has(p.id)));
+  };
+  const refundedAt = Math.max(paidAt, ...times(elements(order.refunds), () => true));
   const changedAt = Number(order.modifiedTime) || Date.now();
   const undone = order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED';
-  const lines = res.ok ? await cloverAll(token, `${path}/line_items`) : [];
   if (res.ok) {
     const again = await cloverGet(token, path);
     const now: unknown = again.ok ? await again.json() : null;
@@ -754,7 +759,7 @@ async function reconcileCloverOrder(db: Client, token: string, merchant: string,
     const changes = current.flatMap((l) => {
       const line = String(l.id);
       const qty = typeof l.unitQty === 'number' && l.unitQty > 0 ? l.unitQty / 1000 : 1;
-      const covered = coveredAt(line);
+      const covered = coveredAt(l);
       const sale = (generation: number): Sale => ({
         id: saleId(line, generation),
         itemId: String(isRecord(l.item) ? l.item.id : ''),

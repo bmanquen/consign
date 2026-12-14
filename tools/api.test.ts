@@ -1823,7 +1823,7 @@ test('a paid Square pickup order lowers the count before it is picked up, and ca
   }
 });
 
-test('a Square return made at another location raises that store’s count', async () => {
+const sellsAtAnnexToo = async () => {
   await sellsAt('square', '2099-01-01T00:00:00Z');
   await addStore('Annex');
   await db.batch(
@@ -1834,6 +1834,39 @@ test('a Square return made at another location raises that store’s count', asy
     ],
     'write',
   );
+};
+const storeCounts = async () => (await db.execute("SELECT s.name, k.count FROM stock k JOIN stores s ON s.id = k.store_id WHERE k.product_id = 'p1' ORDER BY s.name")).rows.map((r) => [r.name, r.count]);
+
+test('a Square return waits for Square to record where it was shelved, and after an hour counts at its order’s store', async () => {
+  await sellsAtAnnexToo();
+  const after = '2026-07-01T12:00:00Z';
+  const returned = (id: string, refund: string, created: number) => ({
+    id, location_id: 'L1', state: 'COMPLETED', closed_at: after, created_at: new Date(created).toISOString(), refunds: [{ id: refund }],
+    returns: [{ source_order_id: 'O', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
+  });
+  const orders: Record<string, unknown> = {
+    O: { id: 'O', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ uid: 'a', catalog_object_id: 'V1', quantity: '2', gross_sales_money: { amount: 600 } }] },
+    NEW: returned('NEW', 'RF1', Date.now()),
+    OLD: returned('OLD', 'RF2', Date.now() - 2 * 3_600_000),
+  };
+  const moved: unknown[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders, moved);
+  try {
+    expect((await squareEvent('O')).status).toBe(200);
+    expect((await squareEvent('NEW')).status).toBe(500);
+    expect(await storeCounts()).toEqual([['Annex', 5], ['Co-op', 3]]);
+    moved.push({ type: 'ADJUSTMENT', adjustment: { refund_id: 'RF1', from_location_id: 'L2', to_location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } });
+    expect((await squareEvent('NEW')).status).toBe(200);
+    expect((await squareEvent('OLD')).status).toBe(200);
+    expect(await storeCounts()).toEqual([['Annex', 6], ['Co-op', 4]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a Square return made at another location raises that store’s count', async () => {
+  await sellsAtAnnexToo();
   const after = '2026-07-01T12:00:00Z';
   const orders: Record<string, unknown> = {
     O: { id: 'O', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ uid: 'a', catalog_object_id: 'V1', quantity: '2', gross_sales_money: { amount: 600 } }] },
@@ -1848,7 +1881,6 @@ test('a Square return made at another location raises that store’s count', asy
     { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF1', from_location_id: 'L2', to_location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
     { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF2', location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
   ];
-  const counts = async () => (await db.execute("SELECT s.name, k.count FROM stock k JOIN stores s ON s.id = k.store_id WHERE k.product_id = 'p1' ORDER BY s.name")).rows.map((r) => [r.name, r.count]);
   const realFetch = globalThis.fetch;
   globalThis.fetch = squareOrders(orders, moved);
   try {
@@ -1856,7 +1888,7 @@ test('a Square return made at another location raises that store’s count', asy
     expect((await squareEvent('R')).status).toBe(200);
     expect((await squareEvent('R')).status).toBe(200);
     expect((await squareEvent('R2')).status).toBe(200);
-    expect(await counts()).toEqual([['Annex', 7], ['Co-op', 3]]);
+    expect(await storeCounts()).toEqual([['Annex', 7], ['Co-op', 3]]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1865,12 +1897,19 @@ test('a Square return made at another location raises that store’s count', asy
 const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: number; offline?: number; refunded?: number; test?: boolean; lines: Record<string, unknown>[]; payments?: Record<string, unknown>[] }>, modified = () => 1) =>
   asFetch(async (url) => {
     const u = new URL(url);
-    const [, id, rest] = u.pathname.match(/^\/v3\/merchants\/M1\/orders\/([^/]+)(\/line_items)?$/) ?? [];
+    const [, id, rest] = u.pathname.match(/^\/v3\/merchants\/M1\/orders\/([^/]+)(\/line_items|\/payments)?$/) ?? [];
     const order = id ? orders[id] : undefined;
     if (!order) return new Response('{}', { status: 404 });
-    if (rest) return Response.json({ elements: Number(u.searchParams.get('offset')) ? [] : order.lines });
-    if (!u.searchParams.get('expand')) return Response.json({ id, modifiedTime: modified() });
-    expect(u.searchParams.get('expand')).toBe('payments.lineItemPayments,refunds');
+    const lineIds = (p: Record<string, unknown>): unknown[] => {
+      const covered = p.lineItemPayments;
+      return typeof covered === 'object' && covered !== null && 'elements' in covered && Array.isArray(covered.elements) ? covered.elements.map((e) => e.id) : [];
+    };
+    const payments = (order.payments ?? (order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid, ...(order.offline && { clientCreatedTime: order.offline }) }] : [])).map((p, n) => ({ id: `pay${n}`, ...p }));
+    const page = (elements: unknown[]) => Response.json({ elements: Number(u.searchParams.get('offset')) ? [] : elements });
+    if (rest === '/payments') return page(payments.map((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'lineItemPayments'))));
+    if (rest) return page(order.lines.map((l) => (u.searchParams.get('expand') === 'payments' ? { ...l, payments: { elements: payments.filter((p) => lineIds(p).includes(l.id)).map((p) => ({ id: p.id })) } } : l)));
+    const expand = u.searchParams.get('expand');
+    if (!expand) return Response.json({ id, modifiedTime: modified() });
     return Response.json({
       id,
       modifiedTime: modified(),
@@ -1878,10 +1917,36 @@ const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: num
       state: 'locked',
       paymentState: order.paymentState,
       createdTime: Date.parse('2026-05-01T00:00:00Z'),
-      payments: { elements: order.payments ?? (order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid, ...(order.offline && { clientCreatedTime: order.offline }) }] : []) },
+      ...(expand.includes('payments') && { payments: { elements: payments.map((p) => ({ ...p, lineItemPayments: { elements: lineIds(p).slice(0, 100).map((line) => ({ id: line })) } })) } }),
       refunds: { elements: order.refunded ? [{ createdTime: order.refunded }] : [] },
     });
   });
+
+test('a Clover payment that covers more than 100 lines still times each of its lines by it', async () => {
+  await sellsAt('clover', 0);
+  const [before, after] = ['2026-05-15T00:00:00Z', '2026-07-01T12:00:00Z'].map(Date.parse);
+  const line = (id: string, item = 'I9') => ({ id, item: { id: item }, price: 1, createdTime: before });
+  const many = Array.from({ length: 100 }, (_, n) => line(`x${n}`));
+  const covers = (ids: string[]) => ({ elements: ids.map((id) => ({ id })) });
+  const orders: Parameters<typeof cloverAnswers>[0] = {
+    X: {
+      paymentState: 'PAID',
+      payments: [
+        { result: 'SUCCESS', createdTime: before, lineItemPayments: covers(['a']) },
+        { result: 'SUCCESS', createdTime: after, lineItemPayments: covers([...many.map((l) => l.id), 'eggs']) },
+      ],
+      lines: [line('a'), ...many, line('eggs', 'I1')],
+    },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
 
 test('a paid Clover sale lowers its vendor’s count once, a refunded line raises it, only with Clover’s auth code', async () => {
   await sellsAt('clover', 0);
@@ -2093,7 +2158,7 @@ test('an older Clover read that finishes after a newer one changes nothing', asy
     globalThis.fetch = asFetch(async (url, init) => {
       const mine = phase;
       const u = new URL(url);
-      if (mine === 'old' && !u.searchParams.get('expand') && !u.pathname.endsWith('/line_items')) {
+      if (mine === 'old' && !u.searchParams.get('expand') && u.pathname.endsWith('/orders/X')) {
         reached();
         await held;
       }
