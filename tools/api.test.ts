@@ -1849,7 +1849,7 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     expect(await shelf()).toBe(0);
     await db.execute("UPDATE stock SET count = 3");
     const lowered = (await db.execute("SELECT id FROM stock_changes WHERE id LIKE 'cl:%' ORDER BY id")).rows.map((r) => r.id);
-    expect(lowered).toEqual(['cl:C1:l1', 'cl:C1:l2', 'cl:C1:l4', 'cl:PART:mine', 'cl:SPLIT:b', 'cl:SWAPPED:new']);
+    expect(lowered).toEqual(['cl:C1:l1', 'cl:C1:l2', 'cl:C1:l4', 'cl:SPLIT:b', 'cl:SWAPPED:new']);
     orders.C1 = { ...orders.C1, paymentState: 'PARTIALLY_REFUNDED', refunded: later, lines: [eggs('l1', { refunded: true }), ...orders.C1.lines.slice(1)] };
     orders.EARLY = { ...orders.EARLY, refunded: later };
     expect((await cloverEvent(cloverOrders('O:C1', 'O:EARLY'))).status).toBe(200);
@@ -1858,7 +1858,7 @@ test('a paid Clover sale lowers its vendor’s count once, a refunded line raise
     expect(await shelf()).toBe(3);
     expect(await salesRows()).toEqual([
       ['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:C1:l4', 1, 300],
-      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300], ['cl:PART:mine', 1, 300], ['cl:SPLIT:b', 1, 300], ['cl:SWAPPED:new', 1, 300], ['cl:SWAPPED:old', 1, 300], ['cl:SWAPPED:old:refund', -1, -300], ['cl:TOPPED:first', 1, 300],
+      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300], ['cl:SPLIT:b', 1, 300], ['cl:SWAPPED:new', 1, 300], ['cl:SWAPPED:old', 1, 300], ['cl:SWAPPED:old:refund', -1, -300], ['cl:TOPPED:first', 1, 300],
     ]);
   } finally {
     globalThis.fetch = realFetch;
@@ -1957,6 +1957,44 @@ test('a Clover exchange gives back the exchanged item before counting its replac
     orders.X = { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, exchanged: true }, { id: 'l2', item: { id: 'I2' }, price: 300 }] };
     expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
     expect(await counts()).toEqual([['p1', 5], ['p2', 4]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a voided Clover payment gives its count back, paying again lowers it again, and a partly paid order waits until it is paid', async () => {
+  await sellsAt('clover', 0);
+  const [paid, repaid] = ['2026-07-01T12:00:00Z', '2026-07-02T12:00:00Z'].map(Date.parse);
+  const eggs = { id: 'l1', item: { id: 'I1' }, price: 300 };
+  const half = { result: 'SUCCESS', createdTime: paid, lineItemPayments: { elements: [{ id: 'h1', percentage: 5000 }] } };
+  const orders: Parameters<typeof cloverAnswers>[0] = {
+    X: { paymentState: 'PAID', paid, lines: [eggs] },
+    P: { paymentState: 'PARTIALLY_PAID', payments: [half], lines: [{ ...eggs, id: 'h1' }] },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    orders.X = { paymentState: 'OPEN', payments: [{ result: 'VOIDED', createdTime: paid }], lines: [eggs] };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.X = { paymentState: 'PAID', payments: [{ result: 'VOIDED', createdTime: paid }, { result: 'SUCCESS', createdTime: repaid }], lines: [eggs] };
+    orders.P = { ...orders.P, paymentState: 'PAID', payments: [half, { ...half, createdTime: repaid }] };
+    expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect(await salesRows()).toEqual([['cl:P:h1', 1, 300], ['cl:X:l1', 1, 300], ['cl:X:l1:1', 1, 300], ['cl:X:l1:refund', -1, -300]]);
+    orders.Y = { paymentState: 'PAID', paid, lines: [{ ...eggs, id: 'y1' }, { ...eggs, id: 'y2', unitQty: 2000 }] };
+    expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    orders.Y = { paymentState: 'PAID', payments: [{ result: 'VOIDED', createdTime: paid }, { result: 'SUCCESS', createdTime: repaid }], lines: [{ ...eggs, id: 'y1' }] };
+    expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
+    expect(await shelf()).toBe(2);
+    delete orders.Y;
+    expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
+    expect(await shelf()).toBe(3);
   } finally {
     globalThis.fetch = realFetch;
   }

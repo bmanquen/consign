@@ -617,7 +617,7 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
   await recordSales(db, String(store.id), sales);
 }
 
-const CLOVER_PAID = ['PAID', 'PARTIALLY_PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CREDITED'];
+const CLOVER_PAID = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CREDITED'];
 async function cloverWebhook(req: Request, db: Client): Promise<Response> {
   const body: unknown = await req.json().catch(() => null);
   if (!isRecord(body)) return new Response(null, { status: 400 });
@@ -636,47 +636,78 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
       if (!isKey(merchant) || !orderIds.length || !store) continue;
       const token = await cloverToken(db, merchant);
       if (token === undefined) continue;
-      for (const orderId of orderIds) {
-        const res = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}?expand=payments.lineItemPayments,refunds`);
-        if (res.status === 404) continue;
-        if (!res.ok) throw new Error(`Clover answered ${res.status} for an order`);
-        const order: unknown = await res.json();
-        if (!isRecord(order) || order.testMode === true || !CLOVER_PAID.includes(String(order.paymentState))) continue;
-        const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
-          (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
-        const paid = (p: Record<string, unknown>) => p.result === 'SUCCESS';
-        const paidAt = Math.min(...times(order.payments, paid));
-        const pays = (line: unknown) => (p: Record<string, unknown>) =>
-          paid(p) && isRecord(p.lineItemPayments) && records(p.lineItemPayments.elements).some((e) => e.id === line);
-        const linePaidAt = (line: unknown) => Math.min(...times(order.payments, pays(line)));
-        if (!Number.isFinite(paidAt)) continue;
-        const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
-        const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items`);
-        const again = await cloverGet(token, `/v3/merchants/${merchant}/orders/${orderId}`);
-        const now: unknown = again.ok ? await again.json() : null;
-        if (!isRecord(now) || now.modifiedTime !== order.modifiedTime) throw new Error('The Clover order changed while it was read');
-        const sales = records(lines)
-          .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
-          .filter((l) => order.paymentState !== 'PARTIALLY_PAID' || Number.isFinite(linePaidAt(l.id)))
-          .map((l) => {
-            const qty = typeof l.unitQty === 'number' && l.unitQty > 0 ? l.unitQty / 1000 : 1;
-            const sale: Sale = {
-              id: `cl:${orderId}:${String(l.id)}`,
-              itemId: isRecord(l.item) ? String(l.item.id) : '',
-              qty,
-              cents: Math.round(Number(l.price ?? 0) * qty),
-              at: Math.max(Number.isFinite(linePaidAt(l.id)) ? linePaidAt(l.id) : paidAt, Number(l.createdTime) || 0),
-            };
-            return { sale, back: l.refunded === true || l.exchanged === true || order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED' };
-          });
-        const returned = sales.filter((l) => l.back).flatMap(({ sale }) => [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: refundedAt, of: sale.id }]);
-        await recordSales(db, String(store.id), [...returned, ...sales.filter((l) => !l.back).map(({ sale }) => sale)]);
-      }
+      for (const orderId of orderIds) await reconcileCloverOrder(db, token, merchant, String(store.id), orderId);
     }
   } catch {
     return new Response(null, { status: 500 });
   }
   return new Response(null);
+}
+
+async function reconcileCloverOrder(db: Client, token: string, merchant: string, store: string, orderId: string): Promise<void> {
+  const path = `/v3/merchants/${merchant}/orders/${orderId}`;
+  const res = await cloverGet(token, `${path}?expand=payments.lineItemPayments,refunds`);
+  if (!res.ok && res.status !== 404) throw new Error(`Clover answered ${res.status} for an order`);
+  const found: unknown = res.ok ? await res.json() : {};
+  const order = isRecord(found) ? found : {};
+  const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
+    (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
+  const succeeded = (p: Record<string, unknown>) => p.result === 'SUCCESS';
+  const paidAt = Math.min(...times(order.payments, succeeded));
+  const paid = order.testMode !== true && CLOVER_PAID.includes(String(order.paymentState)) && Number.isFinite(paidAt);
+  const covers = (line: string) => (p: Record<string, unknown>) =>
+    succeeded(p) && isRecord(p.lineItemPayments) && records(p.lineItemPayments.elements).some((e) => e.id === line);
+  const coveredAt = (line: string) => Math.max(...times(order.payments, covers(line)));
+  const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
+  const changedAt = Number(order.modifiedTime) || Date.now();
+  const undone = order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED';
+  const lines = res.ok ? await cloverAll(token, `${path}/line_items`) : [];
+  if (res.ok) {
+    const again = await cloverGet(token, path);
+    const now: unknown = again.ok ? await again.json() : null;
+    if (!isRecord(now) || now.modifiedTime !== order.modifiedTime) throw new Error('The Clover order changed while it was read');
+  }
+  const prefix = `cl:${orderId}:`;
+  const rows = (await db.execute({ sql: 'SELECT id, quantity, price_cents FROM sales WHERE store_id = ? AND id > ? AND id < ?', args: [store, prefix, `cl:${orderId};`] })).rows;
+  const recorded = new Map(rows.map((r) => [String(r.id), { qty: Number(r.quantity), cents: Number(r.price_cents) }]));
+  const saleId = (line: string, generation: number) => `${prefix}${line}${generation ? `:${generation}` : ''}`;
+  const latest = (line: string) => {
+    let generation = 0;
+    while (recorded.has(saleId(line, generation + 1))) generation++;
+    return { generation, live: !recorded.has(`${saleId(line, generation)}:refund`) };
+  };
+  const reversal = (s: Sale, at: number): Sale => ({ ...s, id: `${s.id}:refund`, qty: -s.qty, cents: -s.cents, at, of: s.id });
+  const current = records(lines).filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id));
+  const listed = new Set(current.map((l) => String(l.id)));
+  const gone = [...new Set(rows.map((r) => String(r.id).slice(prefix.length).split(':')[0] ?? ''))]
+    .filter((line) => !listed.has(line) && recorded.has(saleId(line, 0)))
+    .flatMap((line) => {
+      const { generation, live } = latest(line);
+      const sold = recorded.get(saleId(line, generation));
+      return live && sold ? [reversal({ id: saleId(line, generation), itemId: '', qty: sold.qty, cents: sold.cents, at: changedAt }, changedAt)] : [];
+    });
+  const changes = current.flatMap((l) => {
+    const line = String(l.id);
+    const qty = typeof l.unitQty === 'number' && l.unitQty > 0 ? l.unitQty / 1000 : 1;
+    const covered = coveredAt(line);
+    const sale = (generation: number): Sale => ({
+      id: saleId(line, generation),
+      itemId: String(isRecord(l.item) ? l.item.id : ''),
+      qty,
+      cents: Math.round(Number(l.price ?? 0) * qty),
+      at: Math.max(Number.isFinite(covered) ? covered : paidAt, Number(l.createdTime) || 0),
+    });
+    const sells = paid && !(l.refunded === true || l.exchanged === true || undone);
+    if (!recorded.has(sale(0).id)) {
+      if (!paid) return [];
+      return sells ? [{ first: false, sale: sale(0) }] : [{ first: true, sale: sale(0) }, { first: true, sale: reversal(sale(0), refundedAt) }];
+    }
+    const { generation, live } = latest(line);
+    if (live && !sells) return [{ first: true, sale: reversal(sale(generation), paid ? refundedAt : changedAt) }];
+    if (!live && sells) return [{ first: false, sale: sale(generation + 1) }];
+    return [];
+  });
+  await recordSales(db, store, [...gone, ...changes.filter((c) => c.first).map((c) => c.sale), ...changes.filter((c) => !c.first).map((c) => c.sale)]);
 }
 
 const tidy = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
