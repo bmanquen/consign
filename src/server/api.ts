@@ -646,9 +646,10 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
   const cancelled = records(order.fulfillments)
     .filter((f) => (f.state === 'CANCELED' || f.state === 'FAILED') && isText(f.uid))
     .flatMap((f) => {
-      const entries: [string, number][] =
-        f.line_item_application === 'ENTRY_LIST' ? records(f.entries).map((e) => [String(e.line_item_uid), Number(e.quantity)]) : [...sales].map(([uid, s]) => [uid, s.qty]);
-      return entries.flatMap(([uid, qty]) => {
+      const entries = new Map<string, number>();
+      if (f.line_item_application === 'ENTRY_LIST') for (const e of records(f.entries)) entries.set(String(e.line_item_uid), (entries.get(String(e.line_item_uid)) ?? 0) + Number(e.quantity));
+      else for (const [uid, sale] of sales) entries.set(uid, sale.qty);
+      return [...entries].flatMap(([uid, qty]) => {
         const sale = sales.get(uid);
         return sale ? [{ ...sale, id: `${sale.id}:cancel:${String(f.uid)}`, qty: -qty, cents: -Math.round((sale.cents * qty) / sale.qty), at: cancelledAt, of: sale.id }] : [];
       });

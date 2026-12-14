@@ -1826,6 +1826,13 @@ test('a paid Square pickup order lowers the count before it is picked up, and a 
     orders.S = { ...paid, id: 'S', state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', line_items: [line('b', '2')], fulfillments: split('FAILED') };
     expect((await squareEvent('S')).status).toBe(200);
     expect(await shelf()).toBe(4);
+    const twice = { uid: 'f1', type: 'SHIPMENT', line_item_application: 'ENTRY_LIST', entries: [{ line_item_uid: 'c', quantity: '1' }, { line_item_uid: 'c', quantity: '2' }] };
+    orders.T = { ...paid, id: 'T', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line('c', '3')], fulfillments: [{ ...twice, state: 'PROPOSED' }] };
+    expect((await squareEvent('T')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    orders.T = { ...paid, id: 'T', state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', line_items: [line('c', '3')], fulfillments: [{ ...twice, state: 'CANCELED' }] };
+    expect((await squareEvent('T')).status).toBe(200);
+    expect(await shelf()).toBe(4);
   } finally {
     globalThis.fetch = realFetch;
   }
