@@ -6,6 +6,7 @@ import { createClient } from '@libsql/client';
 import { handle } from './src/server/api.ts';
 import { makeAuth, resend } from './src/server/auth.ts';
 import { OFF_BY_ONE, migrate, migrateAccounts } from './src/server/db.ts';
+import { sealTokens } from './src/server/tokens.ts';
 
 const test = !!process.env.DB;
 const db = test
@@ -31,6 +32,7 @@ const server = { auth, teamCode: test ? 'test-code' : process.env.TEAM_CODE, adm
 
 await migrate(db);
 await migrateAccounts(db, auth, server.adminEmail);
+if (process.env.TOKEN_ENCRYPTION_KEY) await sealTokens(db, process.env.TOKEN_ENCRYPTION_KEY).catch((e) => console.error('server.ts: sealing Square and Clover tokens failed', e));
 if (test) {
   const ctx = await auth.$context;
   const admin = await ctx.internalAdapter.findUserByEmail('admin@example.com');
