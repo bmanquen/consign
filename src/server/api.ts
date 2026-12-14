@@ -617,7 +617,7 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
   await recordSales(db, String(store.id), sales);
 }
 
-const CLOVER_PAID = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CREDITED'];
+const CLOVER_PAID = ['PAID', 'PARTIALLY_PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CREDITED'];
 async function cloverWebhook(req: Request, db: Client): Promise<Response> {
   const body: unknown = await req.json().catch(() => null);
   if (!isRecord(body)) return new Response(null, { status: 400 });
@@ -641,13 +641,13 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
         if (res.status === 404) continue;
         if (!res.ok) throw new Error(`Clover answered ${res.status} for an order`);
         const order: unknown = await res.json();
-        if (!isRecord(order) || !CLOVER_PAID.includes(String(order.paymentState))) continue;
+        if (!isRecord(order) || order.testMode === true || !CLOVER_PAID.includes(String(order.paymentState))) continue;
         const times = (v: unknown, ok: (p: Record<string, unknown>) => boolean) =>
           (isRecord(v) ? records(v.elements) : []).filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
         const paid = (p: Record<string, unknown>) => p.result === 'SUCCESS';
         const paidAt = Math.min(...times(order.payments, paid));
         const pays = (line: unknown) => (p: Record<string, unknown>) =>
-          paid(p) && isRecord(p.lineItemPayments) && records(p.lineItemPayments.elements).some((e) => e.lineItemId === line || (isRecord(e.lineItem) && e.lineItem.id === line));
+          paid(p) && isRecord(p.lineItemPayments) && records(p.lineItemPayments.elements).some((e) => e.id === line);
         const linePaidAt = (line: unknown) => Math.min(...times(order.payments, pays(line)));
         if (!Number.isFinite(paidAt)) continue;
         const refundedAt = Math.max(paidAt, ...times(order.refunds, () => true));
@@ -657,6 +657,7 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
         if (!isRecord(now) || now.modifiedTime !== order.modifiedTime) throw new Error('The Clover order changed while it was read');
         const sales = records(lines)
           .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
+          .filter((l) => order.paymentState !== 'PARTIALLY_PAID' || Number.isFinite(linePaidAt(l.id)))
           .map((l) => {
             const qty = typeof l.unitQty === 'number' && l.unitQty > 0 ? l.unitQty / 1000 : 1;
             const sale: Sale = {
