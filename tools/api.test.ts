@@ -1920,3 +1920,22 @@ test('a refund gives back only what its sale took from the shelf', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test('a Clover exchange gives back the exchanged item before counting its replacement', async () => {
+  await sellsAt('clover', 0);
+  await db.batch(["INSERT INTO products (id, name, org_id) VALUES ('p2', 'Milk', 'farm')", "INSERT INTO stock VALUES ('1', 'p2', 5)", `INSERT INTO register_items VALUES ('1', 'I2', 'farm', 'p2', 0)`], 'write');
+  const paid = Date.parse('2026-07-01T12:00:00Z');
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  const counts = async () => (await db.execute("SELECT product_id, count FROM stock WHERE store_id = '1' ORDER BY product_id")).rows.map((r) => [r.product_id, r.count]);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await counts()).toEqual([['p1', 4], ['p2', 5]]);
+    orders.X = { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, exchanged: true }, { id: 'l2', item: { id: 'I2' }, price: 300 }] };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await counts()).toEqual([['p1', 5], ['p2', 4]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

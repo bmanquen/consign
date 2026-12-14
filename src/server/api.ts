@@ -650,19 +650,19 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
         const lines = await cloverAll(token, `/v3/merchants/${merchant}/orders/${orderId}/line_items`);
         const sales = records(lines)
           .filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id))
-          .flatMap((l) => {
+          .map((l) => {
             const qty = typeof l.unitQty === 'number' && l.unitQty > 0 ? l.unitQty / 1000 : 1;
-            const sale = {
+            const sale: Sale = {
               id: `cl:${orderId}:${String(l.id)}`,
               itemId: isRecord(l.item) ? String(l.item.id) : '',
               qty,
               cents: Math.round(Number(l.price ?? 0) * qty),
               at: paidAt,
             };
-            const refunded = l.refunded === true || order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED';
-            return refunded ? [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: refundedAt, of: sale.id }] : [sale];
+            return { sale, back: l.refunded === true || l.exchanged === true || order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED' };
           });
-        await recordSales(db, String(store.id), sales);
+        const returned = sales.filter((l) => l.back).flatMap(({ sale }) => [sale, { ...sale, id: `${sale.id}:refund`, qty: -sale.qty, cents: -sale.cents, at: refundedAt, of: sale.id }]);
+        await recordSales(db, String(store.id), [...returned, ...sales.filter((l) => !l.back).map(({ sale }) => sale)]);
       }
     }
   } catch {
