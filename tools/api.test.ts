@@ -1948,6 +1948,39 @@ for (const background of [true, false])
     }
   });
 
+test('a recount of a store whose Clover merchant moves to another store meanwhile is neither saved nor emailed', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories') || u.pathname.endsWith('/items')) return catalog(url, init);
+    return Response.json({});
+  });
+  await addStore('Market');
+  const market = String((await db.execute("SELECT id FROM stores WHERE name = 'Market'")).rows[0].id);
+  const links: { clover: string } = await json('GET', `/stores/${market}/connect`, undefined, await admin());
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const { gates, restore: unhold } = holdCountWrites('farm', 1);
+  try {
+    await toConfirm(farm);
+    await gates[0].counting;
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    expect((await db.execute("SELECT register FROM stores WHERE id = '1'")).rows[0].register).toBe(null);
+    gates[0].release();
+    await settled();
+    expect(emails).toEqual([]);
+    expect((await db.execute("SELECT items FROM to_confirm WHERE org_id = 'farm' AND store_id = '1'")).rows.map((r) => r.items)).not.toEqual([1]);
+  } finally {
+    unhold();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
 test('a vendor that removes a store while its recount is starting is neither counted nor emailed there', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);

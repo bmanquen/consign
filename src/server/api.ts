@@ -308,6 +308,10 @@ const saveClover = async (db: Client, key: string, merchantId: string, t: Clover
         ? []
         : [
             {
+              sql: "UPDATE to_confirm SET items = NULL, version = version + 1 WHERE store_id IN (SELECT id FROM stores WHERE register = 'clover' AND register_merchant_id = ?1 AND id != ?2)",
+              args: [merchantId, store],
+            },
+            {
               sql: `UPDATE stores SET register = CASE WHEN id = ?2 THEN 'clover' END, register_merchant_id = CASE WHEN id = ?2 THEN ?1 END, register_location_id = NULL
                     WHERE id = ?2 OR (register = 'clover' AND register_merchant_id = ?1)`,
               args: [merchantId, store],
