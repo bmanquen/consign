@@ -1677,28 +1677,95 @@ test('the count retries a catalog read that failed, and stays right through conf
   }
 });
 
-test('a checklist read that overlaps a confirm never saves the item as still to confirm', async () => {
-  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
-  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+const holdCountWrite = (org: string) => {
   const batch = db.batch.bind(db);
   let release = () => {};
   const held = new Promise<void>((done) => (release = done));
   let reached = () => {};
   const counting = new Promise<void>((done) => (reached = done));
+  let waiting = true;
   db.batch = async (stmts, mode) => {
-    if (stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('INSERT INTO to_confirm'))) {
+    if (waiting && stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('INSERT INTO to_confirm') && Array.isArray(t.args) && t.args[0] === org)) {
+      waiting = false;
       reached();
       await held;
     }
     return batch(stmts, mode);
   };
+  return { counting, release, restore: () => (db.batch = batch) };
+};
+
+test('a checklist read that overlaps a confirm never saves the item as still to confirm', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  const hold = holdCountWrite('Sunrise Farm');
   try {
     const slow = call('GET', '/stores/1/matches', undefined, farm);
-    await counting;
+    await hold.counting;
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
-    release();
+    hold.release();
     expect((await slow).status).toBe(200);
     expect((await db.execute("SELECT items FROM to_confirm WHERE org_id = 'Sunrise Farm'")).rows.map((r) => r.items)).toEqual([0]);
+  } finally {
+    hold.restore();
+    restore();
+  }
+});
+
+test('a recount that started before another vendor freed an item, or before a name check, never overwrites the newer count', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('bakery', 0)");
+  const restore = await cloverStore(['farm', 'bakery'], [{ id: 'I1', name: 'Gift Box', categories: ['farm', 'bakery'] }]);
+  try {
+    const checking = holdCountWrite('bakery');
+    const stale = call('GET', '/stores/1/matches', undefined, bakery);
+    await checking.counting;
+    checking.restore();
+    expect((await call('POST', '/names/check.bakery', { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    checking.release();
+    await stale;
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    await toConfirm(bakery);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    const freeing = holdCountWrite('bakery');
+    const before = call('GET', '/stores/1/matches', undefined, bakery);
+    await freeing.counting;
+    freeing.restore();
+    const box = String((await db.execute("SELECT id FROM products WHERE name = 'Gift Box'")).rows[0].id);
+    expect((await call('DELETE', `/products/${box}`, undefined, farm)).status).toBe(200);
+    freeing.release();
+    await before;
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a lookup that fails before the email goes out leaves the vendor to be told on the next try', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  const batch = db.batch.bind(db);
+  let failing = true;
+  db.batch = async (stmts, mode) => {
+    if (failing && stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('SELECT u.email'))) {
+      failing = false;
+      throw new Error('lookup failed');
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(emails.length).toBe(0);
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.text.split('\n')[0])).toEqual(['Co-op is synced. 1 product is ready to confirm.']);
   } finally {
     db.batch = batch;
     restore();
