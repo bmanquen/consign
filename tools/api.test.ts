@@ -1875,6 +1875,126 @@ test('a business with nobody in it when its products are ready is told once some
   }
 });
 
+const sqlOf = (t: unknown) => (typeof t === 'string' ? t : typeof t === 'object' && t !== null && 'sql' in t && typeof t.sql === 'string' ? t.sql : '');
+const argsOf = (t: unknown) => (typeof t === 'object' && t !== null && 'args' in t && Array.isArray(t.args) ? t.args : []);
+
+test('one approval that recounts several vendors never saves a vendor’s count from a catalog older than its newest one', async () => {
+  await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  const links = await connectLinks();
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1'), ('bakery', '1')");
+  const items = [{ id: 'I1', name: 'Eggs', category: 'farm' }, { id: 'I2', name: 'Bread', category: 'bakery' }];
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'farm', name: 'farm' }, { id: 'bakery', name: 'bakery' }] });
+    if (u.pathname.endsWith('/items')) return Response.json({ elements: items.map((i) => ({ id: i.id, name: i.name, categories: { elements: [{ id: i.category }] } })) });
+    return Response.json({});
+  });
+  const { gates, restore: unhold } = holdCountWrites('farm', 1);
+  try {
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    await gates[0].counting;
+    items.push({ id: 'I3', name: 'Rolls', category: 'bakery' });
+    await json('GET', '/stores/1/matches', undefined, bakery);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+    gates[0].release();
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+  } finally {
+    unhold();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a vendor that removes a store while its recount is starting is neither counted nor emailed there', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const execute = db.execute.bind(db);
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  let reached = () => {};
+  const starting = new Promise<void>((done) => (reached = done));
+  let waiting = true;
+  db.execute = async (stmt) => {
+    if (waiting && sqlOf(stmt).startsWith('INSERT INTO to_confirm (org_id, store_id, items) VALUES') && argsOf(stmt)[0] === 'farm') {
+      waiting = false;
+      reached();
+      await held;
+    }
+    return execute(stmt);
+  };
+  try {
+    await toConfirm(farm);
+    await starting;
+    expect((await call('DELETE', '/stores/1', undefined, farm)).status).toBe(200);
+    release();
+    await settled();
+    expect(emails.length).toBe(0);
+    expect((await db.execute("SELECT count(*) AS n FROM to_confirm WHERE org_id = 'farm' AND items IS NOT NULL")).rows[0].n).toBe(0);
+  } finally {
+    db.execute = execute;
+    restore();
+  }
+});
+
+const loseAnswerOnce = (method: 'execute' | 'batch', lost: (sql: string) => boolean) => {
+  const [execute, batch] = [db.execute.bind(db), db.batch.bind(db)];
+  let waiting = true;
+  const lose = () => {
+    waiting = false;
+    throw new Error('answer lost');
+  };
+  if (method === 'execute')
+    db.execute = async (stmt) => {
+      const done = await execute(stmt);
+      return waiting && lost(sqlOf(stmt)) ? lose() : done;
+    };
+  else
+    db.batch = async (stmts, mode) => {
+      const done = await batch(stmts, mode);
+      return waiting && stmts.some((t) => lost(sqlOf(t))) ? lose() : done;
+    };
+  return () => Object.assign(db, { execute, batch });
+};
+const toldInTheEnd = async (code: string) => {
+  for (let tries = 0; tries < 3; tries++) {
+    await toConfirm(code);
+    await settled();
+  }
+  expect(await toConfirm(code)).toEqual([['Co-op', 1]]);
+  expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+};
+
+test('a lost answer while finding the stores to count still ends with the vendor counted and told', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const found = loseAnswerOnce('execute', (sql) => sql.includes('FROM org_stores l JOIN stores s ON s.id = l.store_id'));
+  try {
+    await toldInTheEnd(farm);
+  } finally {
+    found();
+    restore();
+  }
+});
+
+test('a lost answer while claiming the email still ends with the vendor told', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const claimed = loseAnswerOnce('batch', (sql) => /SET told(_at)? = \?3/.test(sql));
+  try {
+    await toldInTheEnd(farm);
+  } finally {
+    claimed();
+    restore();
+  }
+});
+
 test('a lookup that fails before the email goes out leaves the vendor to be told on the next try', async () => {
   const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
   const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);

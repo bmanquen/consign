@@ -830,20 +830,22 @@ const countVersion = async (db: Client, org: string, store: string) =>
 async function countToConfirm(db: Client, org: string, store: string, m: Matched, seen: number, mail?: Mail) {
   const ids = JSON.stringify(m.state === 'ready' ? m.items.map((i) => i.id) : []);
   const open = '(SELECT count(*) FROM json_each(?3) j WHERE NOT EXISTS (SELECT 1 FROM register_items r WHERE r.store_id = ?2 AND r.item_id = j.value))';
-  const [, told] = await db.batch(
-    [
-      {
-        sql: `INSERT INTO to_confirm (org_id, store_id, items, version) VALUES (?1, ?2, ${open}, ?4 + 1)
-              ON CONFLICT DO UPDATE SET items = excluded.items, version = excluded.version WHERE to_confirm.version = ?4`,
-        args: [org, store, ids, seen],
-      },
-      { sql: 'UPDATE to_confirm SET told_at = ?3 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND told_at IS NULL RETURNING items', args: [org, store, Date.now()] },
-    ],
-    'write',
-  );
-  const items = Number(told.rows[0]?.items ?? 0);
-  if (!mail || !items) return;
+  const linked = 'EXISTS (SELECT 1 FROM org_stores WHERE org_id = ?1 AND store_id = ?2)';
+  const claim = crypto.randomUUID();
   try {
+    const [, told] = await db.batch(
+      [
+        {
+          sql: `INSERT INTO to_confirm (org_id, store_id, items, version) SELECT ?1, ?2, ${open}, ?4 + 1 WHERE ${linked}
+                ON CONFLICT DO UPDATE SET items = excluded.items, version = excluded.version WHERE to_confirm.version = ?4`,
+          args: [org, store, ids, seen],
+        },
+        { sql: `UPDATE to_confirm SET told = ?3 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND told IS NULL AND ${linked} RETURNING items`, args: [org, store, claim] },
+      ],
+      'write',
+    );
+    const items = Number(told.rows[0]?.items ?? 0);
+    if (!mail || !items) return;
     const [people, named] = await db.batch(
       [
         { sql: 'SELECT u.email FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ? ORDER BY u.email', args: [org] },
@@ -856,7 +858,7 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
     const ready = items === 1 ? '1 product is' : `${items} products are`;
     await mail(to, `${name} is synced`, `${name} is synced. ${ready} ready to confirm.\n\nOpen ${name} in Consign’s Stores tab to add them.`);
   } catch (e) {
-    await db.execute({ sql: 'UPDATE to_confirm SET told_at = NULL WHERE org_id = ? AND store_id = ?', args: [org, store] });
+    await db.execute({ sql: 'UPDATE to_confirm SET told = NULL WHERE org_id = ? AND store_id = ? AND told = ?', args: [org, store, claim] });
     throw e;
   }
 }
@@ -864,23 +866,27 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
 const announce = (db: Client, server: Server, vendorsAt: InStatement) =>
   server.later(async () => {
     const found = await db.execute(vendorsAt).catch((e) => console.error('Finding stores to count products to confirm at failed:', e));
+    const recountLater = (org: string, store: string) => db.execute({ sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ? AND store_id = ?', args: [org, store] });
+    const vendors = [];
+    for (const r of found?.rows ?? []) {
+      const [org, store] = [String(r.org_id), String(r.store_id)];
+      const seen = await countVersion(db, org, store).catch((e) => console.error('Counting products to confirm at', store, 'failed:', e));
+      if (seen !== undefined) vendors.push({ org, store, seen });
+    }
     const catalogs = new Map<string, ReturnType<typeof storeCatalog>>();
     const read = (d: Client, store: string) => {
       const kept = catalogs.get(store) ?? storeCatalog(d, store);
       catalogs.set(store, kept);
       return kept;
     };
-    for (const r of found?.rows ?? []) {
-      const [org, store] = [String(r.org_id), String(r.store_id)];
-      const recountLater = { sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ? AND store_id = ?', args: [org, store] };
+    for (const { org, store, seen } of vendors) {
       try {
-        const seen = await countVersion(db, org, store);
         const m = await matched(db, org, store, read);
-        if (m.state === 'unreadable') await db.execute(recountLater);
+        if (m.state === 'unreadable') await recountLater(org, store);
         else await countToConfirm(db, org, store, m, seen, server.mail);
       } catch (e) {
         console.error('Counting products to confirm at', store, 'failed:', e);
-        await db.execute(recountLater).catch(() => undefined);
+        await recountLater(org, store).catch(() => undefined);
       }
     }
   });
@@ -1361,8 +1367,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       const rows = await names(db, list === 'stores' ? 'stores' : 'products', old, org);
       if (rows.some((r) => r.toConfirm === null))
         announce(db, server, {
-          sql: `INSERT INTO to_confirm (org_id, store_id, items) SELECT l.org_id, l.store_id, 0 FROM org_stores l JOIN stores s ON s.id = l.store_id WHERE l.org_id = ? AND s.register IS NOT NULL
-                ON CONFLICT DO UPDATE SET items = 0 WHERE to_confirm.items IS NULL RETURNING org_id, store_id`,
+          sql: `SELECT l.org_id, l.store_id FROM org_stores l JOIN stores s ON s.id = l.store_id
+                WHERE l.org_id = ? AND s.register IS NOT NULL AND NOT EXISTS (SELECT 1 FROM to_confirm c WHERE c.org_id = l.org_id AND c.store_id = l.store_id AND c.items IS NOT NULL)`,
           args: [org],
         });
       return send(rows.map((r) => (r.toConfirm === null ? { ...r, toConfirm: 0 } : r)));
