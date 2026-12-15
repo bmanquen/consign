@@ -1,7 +1,7 @@
 /// <reference types="node" />
 // The Exact app's REST API. Expo Hosting serves it at /api/* (src/app/api/[...path]+api.ts);
 // server.ts serves it on 127.0.0.1:8787 for local dev and Exact's tests.
-import type { Client } from '@libsql/client/web';
+import type { Client, InStatement, Transaction } from '@libsql/client/web';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Auth } from './auth';
 import { OFF_BY_ONE } from './db';
@@ -357,33 +357,44 @@ async function clover(req: Request, path: string, db: Client, signing: string): 
 }
 
 // A merchant's access token, refreshed first when it expires within a minute; undefined when not connected.
-// shortcut: two reads refreshing at once both spend the single-use refresh token and one fails; serialize refreshes when sales sync runs on a schedule.
-async function cloverToken(db: Client, merchantId: string) {
-  const row = (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
-  if (!row) return undefined;
+async function cloverToken(db: Client, merchantId: string): Promise<string | undefined> {
   const key = tokenEncryptionKey();
   if (!key) throw new Error('TOKEN_ENCRYPTION_KEY is not set on the server');
-  const expires = Number(row.expires_at);
-  if (expires === 0 || expires * 1000 > Date.now() + 60_000) return unseal(key, String(row.access_token));
+  const read = async () => (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
+  const fresh = (r: Record<string, unknown>) => Number(r.expires_at) === 0 || Number(r.expires_at) * 1000 > Date.now() + 60_000;
+  const row = await read();
+  if (!row) return undefined;
+  if (fresh(row)) return unseal(key, String(row.access_token));
   const t = await cloverPost('/oauth/v2/refresh', { client_id: process.env.CLOVER_APP_ID ?? '', refresh_token: await unseal(key, String(row.refresh_token)) });
-  if (!t) throw new Error('Clover refused the refresh token');
-  await saveClover(db, key, merchantId, t);
-  return t.access_token;
+  if (t) {
+    await saveClover(db, key, merchantId, t);
+    return t.access_token;
+  }
+  for (let tries = 0; tries < 10; tries++) {
+    await new Promise((r) => setTimeout(r, 300));
+    const saved = await read();
+    if (saved && fresh(saved)) return unseal(key, String(saved.access_token));
+  }
+  throw new Error('Clover refused the refresh token');
 }
 
 // Clover's JSON, read field by field below.
 type Json = any;
+async function cloverGet(token: string, path: string) {
+  const url = cloverHosts().api + path;
+  let res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  // Clover caps requests per token (the sandbox answers 429 to even three at once): wait and retry.
+  for (let wait = 1000; res.status === 429 && wait <= 4000; wait *= 2) {
+    await new Promise((r) => setTimeout(r, wait));
+    res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  }
+  return res;
+}
 // Every page of a Clover list (1000 a page, its most).
 async function cloverAll(token: string, path: string): Promise<Json[]> {
   const out = [];
   for (let offset = 0; ; offset += 1000) {
-    const url = `${cloverHosts().api}${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`;
-    let res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-    // Clover caps requests per token (the sandbox answers 429 to even three at once): wait and retry.
-    for (let wait = 1000; res.status === 429 && wait <= 4000; wait *= 2) {
-      await new Promise((r) => setTimeout(r, wait));
-      res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
-    }
+    const res = await cloverGet(token, `${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`);
     if (!res.ok) throw new Error(`Clover answered ${res.status} for ${path}`);
     const elements: Json[] = (await res.json()).elements ?? [];
     out.push(...elements);
@@ -517,6 +528,268 @@ async function storeCatalog(db: Client, store: string): Promise<CatalogItem[] | 
   const { categories, items } = await cloverCatalog(token, merchant);
   const named = new Map(categories.map((c) => [c.id, c.name]));
   return items.map((i) => ({ id: i.id, name: i.name, categories: i.categoryIds.map((c) => named.get(c) ?? '').filter(Boolean) }));
+}
+
+type Sale = { id: string; itemId: string; qty: number; cents: number; at: number; of?: string };
+function salesWrites(store: string, sales: Sale[]): InStatement[] {
+  const mapped = '(SELECT product_id FROM register_items WHERE store_id = ?1 AND item_id = ?2)';
+  const sold = '(SELECT product_id FROM sales WHERE id = ?7)';
+  const lowered = '(SELECT product_id FROM stock_changes WHERE id = ?7)';
+  const sells = (product: string) => `EXISTS (SELECT 1 FROM products p JOIN org_stores l ON l.org_id = p.org_id AND l.store_id = ?1 WHERE p.id = ${product})`;
+  const once = 'NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?3)';
+  const now = Date.now();
+  const count = (product: string) => `coalesce((SELECT count FROM stock WHERE store_id = ?1 AND product_id = ${product}), 0)`;
+  const undone = 'coalesce((SELECT sum(c.delta) FROM stock_changes c JOIN sales s ON s.id = c.id WHERE s.of = ?7), 0)';
+  const reversed = (cancels: boolean) => `coalesce((SELECT -sum(quantity) FROM sales WHERE of = ?7 AND id ${cancels ? '' : 'NOT '}LIKE '%:cancel:%'), 0)`;
+  const [cancelled, returned] = [reversed(true), reversed(false)];
+  const share = (s: Sale) =>
+    s.id.includes(':cancel:') ? `max(${cancelled} + ?4, ${returned}) - max(${cancelled}, ${returned})` : `max(${cancelled}, ${returned} + ?4) - max(${cancelled}, ${returned})`;
+  return sales
+    .filter((s) => Number.isInteger(s.qty) && s.qty !== 0)
+    .flatMap((s) => {
+      const { product, when, delta, recorded } =
+        s.of === undefined
+          ? { product: mapped, when: `${sells(mapped)} AND EXISTS (SELECT 1 FROM register_items WHERE store_id = ?1 AND item_id = ?2 AND confirmed_at <= ?6)`, delta: `max(?4, -${count(mapped)})`, recorded: mapped }
+          : {
+              product: lowered,
+              when: sells(lowered),
+              delta: `max(0, min(${share(s)}, -(SELECT delta FROM stock_changes WHERE id = ?7) - ${undone}, ?5 - ${count(lowered)}))`,
+              recorded: `coalesce(${sold}, ${mapped})`,
+            };
+      const args = [store, s.itemId, s.id, -s.qty, MAX_COUNT, s.at, s.of ?? ''];
+      return [
+        { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ${delta}, ${now} WHERE ${when} AND ${once}`, args },
+        { sql: `INSERT INTO stock SELECT ?1, product_id, max(0, delta) FROM stock_changes WHERE id = ?3 AND changes() > 0 ON CONFLICT DO UPDATE SET count = count + (SELECT delta FROM stock_changes WHERE id = ?3)`, args: [store, '', s.id] },
+        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, '') WHERE ${sells(recorded)}`, args: [...args, s.cents] },
+      ];
+    });
+}
+
+async function applyOrder(db: Client, key: string, revision: number, writes: (tx: Transaction) => Promise<InStatement[]>) {
+  const tx = await db.transaction('write');
+  try {
+    const seen = (await tx.execute({ sql: 'SELECT revision FROM register_orders WHERE id = ?', args: [key] })).rows[0];
+    if (seen && Number(seen.revision) > revision) return;
+    await tx.batch([...(await writes(tx)), { sql: 'INSERT INTO register_orders VALUES (?1, ?2) ON CONFLICT DO UPDATE SET revision = ?2', args: [key, revision] }]);
+    await tx.commit();
+  } finally {
+    tx.close();
+  }
+}
+
+async function squareWebhook(req: Request, db: Client): Promise<Response> {
+  const key = process.env.SQUARE_WEBHOOK_SIGNATURE_KEY;
+  if (!key) return new Response('Square webhooks aren’t set up on this server.', { status: 500 });
+  const body = await req.text();
+  const url = new URL(req.url);
+  const [host, proto] = [req.headers.get('x-forwarded-host'), req.headers.get('x-forwarded-proto')];
+  const signed = host ? `${proto ?? 'https'}://${host}${url.pathname}${url.search}` : req.url;
+  const expected = createHmac('sha256', key).update(signed + body).digest('base64');
+  if (!timingSafeEqual(sha(req.headers.get('x-square-hmacsha256-signature') ?? ''), sha(expected))) return new Response(null, { status: 403 });
+  const event: unknown = (() => { try { return JSON.parse(body); } catch { return null; } })();
+  if (!isRecord(event) || !isKey(event.merchant_id) || typeof event.type !== 'string' || !event.type.startsWith('order.') || !isRecord(event.data) || !isText(event.data.id)) return new Response(null);
+  const merchant = event.merchant_id;
+  try {
+    const token = await squareToken(db, merchant);
+    if (token !== undefined) await recordSquareOrder(db, token, merchant, event.data.id, true);
+  } catch {
+    return new Response(null, { status: 500 });
+  }
+  return new Response(null);
+}
+
+async function recordSquareOrder(db: Client, token: string, merchant: string, orderId: string, withSources: boolean): Promise<void> {
+  const res = await fetch(`${squareHost()}/v2/orders/${encodeURIComponent(orderId)}`, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`Square answered ${res.status} for an order`);
+  const answer: unknown = await res.json();
+  const order = isRecord(answer) && isRecord(answer.order) ? answer.order : {};
+  const tenders = records(order.tenders);
+  const due = isRecord(order.net_amount_due_money) ? order.net_amount_due_money.amount : undefined;
+  const sold = order.state === 'COMPLETED' || (order.state === 'OPEN' && tenders.length > 0 && due === 0);
+  if (!sold || typeof order.location_id !== 'string') return;
+  const stores = new Map(
+    (await db.execute({ sql: "SELECT register_location_id AS location, id FROM stores WHERE register = 'square' AND register_merchant_id = ? AND register_location_id IS NOT NULL", args: [merchant] })).rows.map((r) => [
+      String(r.location),
+      String(r.id),
+    ]),
+  );
+  const store = stores.get(order.location_id);
+  if (store === undefined) return;
+  const returns = records(order.returns);
+  const sources = [...new Set(returns.map((r) => r.source_order_id).filter(isText))].filter((o) => o !== orderId);
+  if (withSources) for (const source of sources) await recordSquareOrder(db, token, merchant, source, false);
+  const time = (v: unknown) => Date.parse(String(v ?? '')) || 0;
+  const at = Math.max(...tenders.map((t) => time(t.created_at)), 0) || time(order.closed_at) || Date.now();
+  const cents = (m: unknown) => (isRecord(m) ? Number(m.amount ?? 0) : 0);
+  const line = (l: Record<string, unknown>, sign: number, money: unknown): Sale => ({
+    id: `sq:${orderId}:${String(l.uid)}`,
+    itemId: isText(l.catalog_object_id) ? l.catalog_object_id : '',
+    qty: sign * Number(l.quantity),
+    cents: sign * cents(money),
+    at,
+  });
+  const returned = returns.flatMap((r) =>
+    records(r.return_line_items)
+      .filter((l) => isText(l.uid))
+      .map((l) => ({
+        ...line(l, -1, l.gross_return_money),
+        of: isText(r.source_order_id) && isText(l.source_line_item_uid) ? `sq:${r.source_order_id}:${l.source_line_item_uid}` : 'none',
+      })),
+  );
+  const shelvedAt = await squareReturnLocations(token, order, returned.map((r) => r.itemId).filter(isText));
+  const unshelved = returned.some((r) => isText(r.itemId) && !shelvedAt.has(r.itemId));
+  if (unshelved && records(order.refunds).length && Date.now() - (time(order.closed_at) || time(order.updated_at) || time(order.created_at)) < 3_600_000) throw new Error('Square hasn’t recorded where the return was shelved yet');
+  const sales = new Map(
+    records(order.line_items)
+      .filter((l) => isText(l.catalog_object_id) && isText(l.uid))
+      .map((l): [string, Sale] => [String(l.uid), line(l, 1, l.gross_sales_money)]),
+  );
+  const cancelledAt = time(order.updated_at) || at;
+  const cancelled = records(order.fulfillments)
+    .filter((f) => (f.state === 'CANCELED' || f.state === 'FAILED') && isText(f.uid))
+    .flatMap((f) => {
+      const entries = new Map<string, number>();
+      if (f.line_item_application === 'ENTRY_LIST') for (const e of records(f.entries)) entries.set(String(e.line_item_uid), (entries.get(String(e.line_item_uid)) ?? 0) + Number(e.quantity));
+      else for (const [uid, sale] of sales) entries.set(uid, sale.qty);
+      return [...entries].flatMap(([uid, qty]) => {
+        const sale = sales.get(uid);
+        return sale ? [{ ...sale, id: `${sale.id}:cancel:${String(f.uid)}`, qty: -qty, cents: -Math.round((sale.cents * qty) / sale.qty), at: cancelledAt, of: sale.id }] : [];
+      });
+    });
+  await applyOrder(db, `sq:${orderId}`, time(order.updated_at), async () => [
+    ...returned.flatMap((r) => {
+      const location = shelvedAt.get(r.itemId);
+      const at = location === undefined ? store : stores.get(location);
+      return at === undefined ? [] : salesWrites(at, [r]);
+    }),
+    ...salesWrites(store, [...sales.values()]),
+    ...salesWrites(store, cancelled),
+  ]);
+}
+
+async function squareReturnLocations(token: string, order: Record<string, unknown>, items: string[]): Promise<Map<string, string>> {
+  const refunds = new Set(records(order.refunds).map((r) => r.id).filter(isText));
+  const located = new Map<string, string>();
+  if (!refunds.size || !items.length) return located;
+  const since = Date.parse(String(order.created_at ?? ''));
+  let cursor: string | undefined;
+  do {
+    const res = await fetch(`${squareHost()}/v2/inventory/changes/batch-retrieve`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ catalog_object_ids: [...new Set(items)], types: ['ADJUSTMENT'], ...(since && { updated_after: new Date(since - 86_400_000).toISOString() }), cursor }),
+    });
+    if (!res.ok) throw new Error(`Square answered ${res.status} for inventory changes`);
+    const page: unknown = await res.json();
+    if (!isRecord(page)) break;
+    for (const change of records(page.changes)) {
+      const a = change.adjustment;
+      if (!isRecord(a) || !isText(a.refund_id) || !refunds.has(a.refund_id) || !isText(a.catalog_object_id)) continue;
+      const shelf = a.to_location_id ?? a.location_id;
+      if (isText(shelf)) located.set(a.catalog_object_id, shelf);
+    }
+    cursor = isText(page.cursor) ? page.cursor : undefined;
+  } while (cursor);
+  return located;
+}
+
+const CLOVER_PAID = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CREDITED'];
+async function cloverWebhook(req: Request, db: Client): Promise<Response> {
+  const body: unknown = await req.json().catch(() => null);
+  if (!isRecord(body)) return new Response(null, { status: 400 });
+  if (typeof body.verificationCode === 'string' && !('merchants' in body)) {
+    console.log(`Clover webhook verification code: ${body.verificationCode}`);
+    return new Response(null);
+  }
+  const code = process.env.CLOVER_WEBHOOK_AUTH_CODE;
+  if (!code) return new Response('Clover webhooks aren’t set up on this server.', { status: 500 });
+  if (!timingSafeEqual(sha(req.headers.get('x-clover-auth') ?? ''), sha(code))) return new Response(null, { status: 401 });
+  const merchants = isRecord(body.merchants) ? Object.entries(body.merchants) : [];
+  try {
+    for (const [merchant, updates] of merchants) {
+      const orderIds = [...new Set(records(updates).map((u) => String(u.objectId)).filter((o) => o.startsWith('O:')).map((o) => o.slice(2)))].filter(isKey);
+      if (!isKey(merchant) || !orderIds.length) continue;
+      const store = (await db.execute({ sql: "SELECT id FROM stores WHERE register = 'clover' AND register_merchant_id = ?", args: [merchant] })).rows[0];
+      if (!store) continue;
+      const token = await cloverToken(db, merchant);
+      if (token === undefined) continue;
+      for (const orderId of orderIds) await reconcileCloverOrder(db, token, merchant, String(store.id), orderId);
+    }
+  } catch {
+    return new Response(null, { status: 500 });
+  }
+  return new Response(null);
+}
+
+async function reconcileCloverOrder(db: Client, token: string, merchant: string, store: string, orderId: string): Promise<void> {
+  const path = `/v3/merchants/${merchant}/orders/${orderId}`;
+  const res = await cloverGet(token, `${path}?expand=refunds`);
+  if (!res.ok && res.status !== 404) throw new Error(`Clover answered ${res.status} for an order`);
+  const found: unknown = res.ok ? await res.json() : {};
+  const order = isRecord(found) ? found : {};
+  const payments = res.ok ? records(await cloverAll(token, `${path}/payments`)) : [];
+  const lines = res.ok ? await cloverAll(token, `${path}/line_items?expand=payments`) : [];
+  const times = (list: Record<string, unknown>[], ok: (p: Record<string, unknown>) => boolean) =>
+    list.filter(ok).map((p) => Number(p.clientCreatedTime ?? p.createdTime)).filter((t) => t > 0);
+  const elements = (v: unknown) => records(isRecord(v) ? v.elements : v);
+  const succeeded = (p: Record<string, unknown>) => p.result === 'SUCCESS';
+  const paidAt = Math.min(...times(payments, succeeded));
+  const paid = order.testMode !== true && CLOVER_PAID.includes(String(order.paymentState)) && Number.isFinite(paidAt);
+  const coveredAt = (l: Record<string, unknown>) => {
+    const by = new Set(elements(l.payments).map((p) => p.id));
+    return Math.max(...times(payments, (p) => succeeded(p) && by.has(p.id)));
+  };
+  const refundedAt = Math.max(paidAt, ...times(elements(order.refunds), () => true));
+  const changedAt = Number(order.modifiedTime) || Date.now();
+  const undone = order.paymentState === 'REFUNDED' || order.paymentState === 'CREDITED';
+  if (res.ok) {
+    const again = await cloverGet(token, path);
+    const now: unknown = again.ok ? await again.json() : null;
+    if (!isRecord(now) || now.modifiedTime !== order.modifiedTime) throw new Error('The Clover order changed while it was read');
+  }
+  const prefix = `cl:${orderId}:`;
+  await applyOrder(db, `cl:${orderId}`, res.ok ? Number(order.modifiedTime) || 0 : Date.now(), async (tx) => {
+    const rows = (await tx.execute({ sql: 'SELECT id, quantity, price_cents FROM sales WHERE store_id = ? AND id > ? AND id < ?', args: [store, prefix, `cl:${orderId};`] })).rows;
+    const recorded = new Map(rows.map((r) => [String(r.id), { qty: Number(r.quantity), cents: Number(r.price_cents) }]));
+    const saleId = (line: string, generation: number) => `${prefix}${line}${generation ? `:${generation}` : ''}`;
+    const latest = (line: string) => {
+      let generation = 0;
+      while (recorded.has(saleId(line, generation + 1))) generation++;
+      return { generation, live: !recorded.has(`${saleId(line, generation)}:refund`) };
+    };
+    const reversal = (s: Sale, at: number): Sale => ({ ...s, id: `${s.id}:refund`, qty: -s.qty, cents: -s.cents, at, of: s.id });
+    const current = records(lines).filter((l) => isKey(l.id) && isRecord(l.item) && isKey(l.item.id));
+    const listed = new Set(current.map((l) => String(l.id)));
+    const gone = [...new Set(rows.map((r) => String(r.id).slice(prefix.length).split(':')[0] ?? ''))]
+      .filter((line) => !listed.has(line) && recorded.has(saleId(line, 0)))
+      .flatMap((line) => {
+        const { generation, live } = latest(line);
+        const sold = recorded.get(saleId(line, generation));
+        return live && sold ? [reversal({ id: saleId(line, generation), itemId: '', qty: sold.qty, cents: sold.cents, at: changedAt }, changedAt)] : [];
+      });
+    const changes = current.flatMap((l) => {
+      const line = String(l.id);
+      const qty = typeof l.unitQty === 'number' && l.unitQty > 0 ? l.unitQty / 1000 : 1;
+      const covered = coveredAt(l);
+      const sale = (generation: number): Sale => ({
+        id: saleId(line, generation),
+        itemId: String(isRecord(l.item) ? l.item.id : ''),
+        qty,
+        cents: Math.round(Number(l.price ?? 0) * qty),
+        at: Math.max(Number.isFinite(covered) ? covered : paidAt, Number(l.createdTime) || 0),
+      });
+      const sells = paid && !(l.refunded === true || l.exchanged === true || undone);
+      if (!recorded.has(sale(0).id)) {
+        if (!paid) return [];
+        return sells ? [{ first: false, sale: sale(0) }] : [{ first: true, sale: sale(0) }, { first: true, sale: reversal(sale(0), refundedAt) }];
+      }
+      const { generation, live } = latest(line);
+      if (live && !sells) return [{ first: true, sale: reversal(sale(generation), paid ? refundedAt : changedAt) }];
+      if (!live && sells) return [{ first: false, sale: sale(generation + 1) }];
+      return [];
+    });
+    return salesWrites(store, [...gone, ...changes.filter((c) => c.first).map((c) => c.sale), ...changes.filter((c) => !c.first).map((c) => c.sale)]);
+  });
 }
 
 const tidy = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -790,6 +1063,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   const signing = server.auth.options.secret;
   if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db, signing);
   if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db, signing);
+  if (req.method === 'POST' && path === '/square/webhook') return squareWebhook(req, db);
+  if (req.method === 'POST' && path === '/clover/webhook') return cloverWebhook(req, db);
   if (req.method === 'POST' && (path === '/signup/code' || path === '/signup')) return signUp(req, path, db, server);
   if (req.method === 'GET' && path.startsWith('/invites/')) {
     const invite = await invited(db, path.slice('/invites/'.length));

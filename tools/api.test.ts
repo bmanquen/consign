@@ -1,6 +1,7 @@
 // The REST API (src/server/api.ts) on its own, on an in-memory database: `bun test tools/`.
 // The UI tests (app.test.contract) cover the paths the app takes; these cover the server's refusals.
 import { createClient } from '@libsql/client';
+import { createHmac } from 'node:crypto';
 import { beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { handle, type Server } from '../src/server/api.ts';
 import { makeAuth } from '../src/server/auth.ts';
@@ -1697,6 +1698,526 @@ test('a Square store matches its location’s items by category or reporting cat
     await db.execute('UPDATE stores SET register_location_id = NULL');
     expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('unsynced');
     expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'V4', productId: '', count: 1 }] }, farm)).status).toBe(409);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const SQUARE_KEY = 'square-signature-key';
+const CLOVER_AUTH = 'clover-auth-code';
+const shelf = async () => Number((await db.execute("SELECT count FROM stock WHERE store_id = '1' AND product_id = 'p1'")).rows[0]?.count);
+const salesRows = async () => (await db.execute('SELECT id, quantity, price_cents FROM sales ORDER BY id')).rows.map((r) => [r.id, r.quantity, r.price_cents]);
+const sellsAt = async (register: 'square' | 'clover', expires: number | string) => {
+  Object.assign(process.env, { SQUARE_WEBHOOK_SIGNATURE_KEY: SQUARE_KEY, CLOVER_WEBHOOK_AUTH_CODE: CLOVER_AUTH, CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '', SQUARE_ENV: '' });
+  await addVendor('farm', 'farm@example.com');
+  await addStore('Co-op');
+  const [access, refresh] = [await seal(TOKEN_ENCRYPTION_KEY, 'tok'), await seal(TOKEN_ENCRYPTION_KEY, 'r1')];
+  await db.batch(
+    [
+      "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Eggs', 'farm')",
+      "INSERT INTO stock VALUES ('1', 'p1', 5)",
+      "INSERT INTO org_stores VALUES ('farm', '1')",
+      `INSERT INTO register_items VALUES ('1', '${register === 'square' ? 'V1' : 'I1'}', 'farm', 'p1', ${Date.parse('2026-06-01T00:00:00Z')})`,
+      register === 'square'
+        ? { sql: "INSERT INTO square_connections VALUES ('M1', ?, ?, ?, 0, '1')", args: [access, refresh, expires] }
+        : { sql: "INSERT INTO clover_connections VALUES ('M1', ?, ?, ?, 0, '1')", args: [access, refresh, expires] },
+      `UPDATE stores SET register = '${register}', register_merchant_id = 'M1', register_location_id = ${register === 'square' ? "'L1'" : 'NULL'} WHERE id = '1'`,
+    ],
+    'write',
+  );
+};
+const squareEvent = (orderId: string, signature?: string) => {
+  const body = JSON.stringify({ merchant_id: 'M1', type: 'order.updated', event_id: crypto.randomUUID(), data: { type: 'order_updated', id: orderId, object: { order_updated: { order_id: orderId, location_id: 'L1', state: 'COMPLETED' } } } });
+  const sig = signature ?? createHmac('sha256', SQUARE_KEY).update('https://consign.expo.app/api/square/webhook' + body).digest('base64');
+  const headers = { 'content-type': 'application/json', 'x-square-hmacsha256-signature': sig, 'x-forwarded-host': 'consign.expo.app', 'x-forwarded-proto': 'https' };
+  return handle(new Request('https://consign--abc123.expo.app/api/square/webhook', { method: 'POST', headers, body }), db, server);
+};
+const cloverEvent = (body: unknown, auth = CLOVER_AUTH) =>
+  handle(new Request('http://x/api/clover/webhook', { method: 'POST', headers: { 'content-type': 'application/json', ...(auth && { 'x-clover-auth': auth }) }, body: JSON.stringify(body) }), db, server);
+const cloverOrders = (...ids: string[]) => ({ appId: 'app', merchants: { M1: ids.map((id) => ({ objectId: id, type: 'UPDATE', ts: 1 })) } });
+
+test('a Square sale lowers its vendor’s count once, a return raises it, and nothing else does', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const after = '2026-07-01T12:00:00Z';
+  const line = (uid: string, quantity: string, cents = 300) => ({ uid, catalog_object_id: 'V1', quantity, gross_sales_money: { amount: cents, currency: 'USD' } });
+  const orders: Record<string, unknown> = {
+    O1: { id: 'O1', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '2', 600), { uid: 'b', catalog_object_id: 'V9', quantity: '1' }, { uid: 'c', quantity: '1' }] },
+    O2: { id: 'O2', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '4', 1200)] },
+    R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'O2', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
+    LATE: { id: 'LATE', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'EARLIER', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', quantity: '2', gross_return_money: { amount: 600 } }] }] },
+    EARLIER: { id: 'EARLIER', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '2', 600)] },
+    SWAP: { id: 'SWAP', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('n', '1', 300)], returns: [{ source_order_id: 'O1', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
+    LOOSE: { id: 'LOOSE', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ return_line_items: [{ uid: 'r', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }] },
+    OPEN: { id: 'OPEN', location_id: 'L1', state: 'OPEN', line_items: [line('a', '1')] },
+    ELSEWHERE: { id: 'ELSEWHERE', location_id: 'L2', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1')] },
+    WEIGHED: { id: 'WEIGHED', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [line('a', '1.5')] },
+    OLD: { id: 'OLD', location_id: 'L1', state: 'COMPLETED', closed_at: '2026-05-01T12:00:00Z', line_items: [line('a', '1')] },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders);
+  try {
+    expect((await squareEvent('O1', 'forged')).status).toBe(403);
+    expect(await shelf()).toBe(5);
+    expect((await squareEvent('O1')).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect((await squareEvent('O1')).status).toBe(200);
+    for (const id of ['OPEN', 'ELSEWHERE', 'WEIGHED']) expect((await squareEvent(id)).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect((await squareEvent('O2')).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    expect((await squareEvent('R1')).status).toBe(200);
+    expect((await squareEvent('LOOSE')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    expect((await squareEvent('OLD')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    expect((await squareEvent('LATE')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    expect((await squareEvent('EARLIER')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    await db.execute("UPDATE stock SET count = 0");
+    expect((await squareEvent('SWAP')).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    expect((await squareEvent('DOWN')).status).toBe(500);
+    expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300], ['sq:SWAP:n', 1, 300], ['sq:SWAP:r', -1, -300]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const squareOrders = (orders: Record<string, unknown>, changes: unknown[] = []) =>
+  asFetch(async (url, init) => {
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer tok');
+    const path = new URL(url).pathname;
+    if (path === '/v2/inventory/changes/batch-retrieve') return Response.json({ changes });
+    const id = path.replace('/v2/orders/', '');
+    return id in orders ? Response.json({ order: orders[id] }) : new Response('{}', { status: 500 });
+  });
+
+test('a paid Square pickup order lowers the count before it is picked up, and a cancelled fulfillment gives back its items', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const line = (uid: string, quantity: string) => ({ uid, catalog_object_id: 'V1', quantity, gross_sales_money: { amount: 300 } });
+  const pickup = (state: string) => ({ uid: 'f1', type: 'PICKUP', state, line_item_application: 'ALL' });
+  const paid = { location_id: 'L1', tenders: [{ created_at: '2026-07-01T12:00:00Z' }], net_amount_due_money: { amount: 0 } };
+  const open = { ...paid, id: 'P', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line('a', '1')], fulfillments: [pickup('PROPOSED')] };
+  const split = (state: string) => [
+    { uid: 'f1', type: 'SHIPMENT', state: 'COMPLETED', line_item_application: 'ENTRY_LIST', entries: [{ line_item_uid: 'b', quantity: '1' }] },
+    { uid: 'f2', type: 'SHIPMENT', state, line_item_application: 'ENTRY_LIST', entries: [{ line_item_uid: 'b', quantity: '1' }] },
+  ];
+  const orders: Record<string, unknown> = { P: open, DUE: { ...open, id: 'DUE', net_amount_due_money: { amount: 300 } } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders);
+  try {
+    expect((await squareEvent('P')).status).toBe(200);
+    expect((await squareEvent('DUE')).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    orders.P = { ...open, state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', closed_at: '2026-07-02T12:00:00Z', fulfillments: [pickup('CANCELED')] };
+    expect((await squareEvent('P')).status).toBe(200);
+    expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.P = open;
+    expect((await squareEvent('P')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.Q = { ...open, id: 'Q', state: 'COMPLETED', closed_at: '2026-07-02T12:00:00Z', fulfillments: [pickup('CANCELED')] };
+    expect((await squareEvent('Q')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.S = { ...paid, id: 'S', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line('b', '2')], fulfillments: split('PROPOSED') };
+    expect((await squareEvent('S')).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    orders.S = { ...paid, id: 'S', state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', line_items: [line('b', '2')], fulfillments: split('FAILED') };
+    expect((await squareEvent('S')).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    const refund = (id: string, source: string, uid: string) => ({
+      id, location_id: 'L1', state: 'COMPLETED', closed_at: '2026-07-03T12:00:00Z',
+      returns: [{ source_order_id: source, return_line_items: [{ uid: 'r', source_line_item_uid: uid, catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
+    });
+    orders.RS = refund('RS', 'S', 'b');
+    expect((await squareEvent('RS')).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    orders.RS2 = refund('RS2', 'S', 'b');
+    expect((await squareEvent('RS2')).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    await db.execute('UPDATE stock SET count = 4');
+    const twice = { uid: 'f1', type: 'SHIPMENT', line_item_application: 'ENTRY_LIST', entries: [{ line_item_uid: 'c', quantity: '1' }, { line_item_uid: 'c', quantity: '2' }] };
+    orders.T = { ...paid, id: 'T', state: 'OPEN', updated_at: '2026-07-01T12:00:01Z', line_items: [line('c', '3')], fulfillments: [{ ...twice, state: 'PROPOSED' }] };
+    expect((await squareEvent('T')).status).toBe(200);
+    expect(await shelf()).toBe(1);
+    orders.RT = refund('RT', 'T', 'c');
+    expect((await squareEvent('RT')).status).toBe(200);
+    expect(await shelf()).toBe(2);
+    orders.T = { ...paid, id: 'T', state: 'COMPLETED', updated_at: '2026-07-02T12:00:00Z', line_items: [line('c', '3')], fulfillments: [{ ...twice, state: 'CANCELED' }] };
+    expect((await squareEvent('T')).status).toBe(200);
+    expect(await shelf()).toBe(4);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const sellsAtAnnexToo = async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  await addStore('Annex');
+  await db.batch(
+    [
+      "UPDATE stores SET register = 'square', register_merchant_id = 'M1', register_location_id = 'L2' WHERE name = 'Annex'",
+      "INSERT INTO org_stores SELECT 'farm', id FROM stores WHERE name = 'Annex'",
+      "INSERT INTO stock SELECT id, 'p1', 5 FROM stores WHERE name = 'Annex'",
+    ],
+    'write',
+  );
+};
+const storeCounts = async () => (await db.execute("SELECT s.name, k.count FROM stock k JOIN stores s ON s.id = k.store_id WHERE k.product_id = 'p1' ORDER BY s.name")).rows.map((r) => [r.name, r.count]);
+
+test('a Square return waits for Square to record where it was shelved, and after an hour counts at its order’s store', async () => {
+  await sellsAtAnnexToo();
+  const after = '2026-07-01T12:00:00Z';
+  const returned = (id: string, refund: string, closed: number) => ({
+    id, location_id: 'L1', state: 'COMPLETED', created_at: new Date(Date.now() - 3 * 3_600_000).toISOString(), closed_at: new Date(closed).toISOString(), refunds: [{ id: refund }],
+    returns: [{ source_order_id: 'O', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
+  });
+  const orders: Record<string, unknown> = {
+    O: { id: 'O', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ uid: 'a', catalog_object_id: 'V1', quantity: '2', gross_sales_money: { amount: 600 } }] },
+    NEW: returned('NEW', 'RF1', Date.now()),
+    OLD: returned('OLD', 'RF2', Date.now() - 2 * 3_600_000),
+  };
+  const moved: unknown[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders, moved);
+  try {
+    expect((await squareEvent('O')).status).toBe(200);
+    expect((await squareEvent('NEW')).status).toBe(500);
+    expect(await storeCounts()).toEqual([['Annex', 5], ['Co-op', 3]]);
+    moved.push({ type: 'ADJUSTMENT', adjustment: { refund_id: 'RF1', from_location_id: 'L2', to_location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } });
+    expect((await squareEvent('NEW')).status).toBe(200);
+    expect((await squareEvent('OLD')).status).toBe(200);
+    expect(await storeCounts()).toEqual([['Annex', 6], ['Co-op', 4]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a Square return made at another location raises that store’s count', async () => {
+  await sellsAtAnnexToo();
+  const after = '2026-07-01T12:00:00Z';
+  const orders: Record<string, unknown> = {
+    O: { id: 'O', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ uid: 'a', catalog_object_id: 'V1', quantity: '2', gross_sales_money: { amount: 600 } }] },
+    R: {
+      id: 'R', location_id: 'L1', state: 'COMPLETED', closed_at: after, refunds: [{ id: 'RF1' }],
+      returns: [{ source_order_id: 'O', return_line_items: [{ uid: 'r', source_line_item_uid: 'a', catalog_object_id: 'V1', quantity: '1', gross_return_money: { amount: 300 } }] }],
+    },
+  };
+  orders.R2 = { ...(orders.R ?? {}), id: 'R2', refunds: [{ id: 'RF2' }] };
+  const moved = [
+    { type: 'ADJUSTMENT', adjustment: { refund_id: 'OTHER', location_id: 'L1', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
+    { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF1', from_location_id: 'L2', to_location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
+    { type: 'ADJUSTMENT', adjustment: { refund_id: 'RF2', location_id: 'L2', catalog_object_id: 'V1', from_state: 'SOLD', to_state: 'RETURNED_BY_CUSTOMER', quantity: '1' } },
+  ];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders, moved);
+  try {
+    expect((await squareEvent('O')).status).toBe(200);
+    expect((await squareEvent('R')).status).toBe(200);
+    expect((await squareEvent('R')).status).toBe(200);
+    expect((await squareEvent('R2')).status).toBe(200);
+    expect(await storeCounts()).toEqual([['Annex', 7], ['Co-op', 3]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const cloverAnswers = (orders: Record<string, { paymentState: string; paid?: number; offline?: number; refunded?: number; test?: boolean; lines: Record<string, unknown>[]; payments?: Record<string, unknown>[] }>, modified = () => 1) =>
+  asFetch(async (url) => {
+    const u = new URL(url);
+    const [, id, rest] = u.pathname.match(/^\/v3\/merchants\/M1\/orders\/([^/]+)(\/line_items|\/payments)?$/) ?? [];
+    const order = id ? orders[id] : undefined;
+    if (!order) return new Response('{}', { status: 404 });
+    const lineIds = (p: Record<string, unknown>): unknown[] => {
+      const covered = p.lineItemPayments;
+      return typeof covered === 'object' && covered !== null && 'elements' in covered && Array.isArray(covered.elements) ? covered.elements.map((e) => e.id) : [];
+    };
+    const payments = (order.payments ?? (order.paid ? [{ result: 'FAIL', createdTime: 1 }, { result: 'SUCCESS', createdTime: order.paid, ...(order.offline && { clientCreatedTime: order.offline }) }] : [])).map((p, n) => ({ id: `pay${n}`, ...p }));
+    const page = (elements: unknown[]) => Response.json({ elements: Number(u.searchParams.get('offset')) ? [] : elements });
+    if (rest === '/payments') return page(payments.map((p) => Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'lineItemPayments'))));
+    if (rest) return page(order.lines.map((l) => (u.searchParams.get('expand') === 'payments' ? { ...l, payments: { elements: payments.filter((p) => lineIds(p).includes(l.id)).map((p) => ({ id: p.id })) } } : l)));
+    const expand = u.searchParams.get('expand');
+    if (!expand) return Response.json({ id, modifiedTime: modified() });
+    return Response.json({
+      id,
+      modifiedTime: modified(),
+      testMode: order.test ?? false,
+      state: 'locked',
+      paymentState: order.paymentState,
+      createdTime: Date.parse('2026-05-01T00:00:00Z'),
+      ...(expand.includes('payments') && { payments: { elements: payments.map((p) => ({ ...p, lineItemPayments: { elements: lineIds(p).slice(0, 100).map((line) => ({ id: line })) } })) } }),
+      refunds: { elements: order.refunded ? [{ createdTime: order.refunded }] : [] },
+    });
+  });
+
+test('a Clover payment that covers more than 100 lines still times each of its lines by it', async () => {
+  await sellsAt('clover', 0);
+  const [before, after] = ['2026-05-15T00:00:00Z', '2026-07-01T12:00:00Z'].map(Date.parse);
+  const line = (id: string, item = 'I9') => ({ id, item: { id: item }, price: 1, createdTime: before });
+  const many = Array.from({ length: 100 }, (_, n) => line(`x${n}`));
+  const covers = (ids: string[]) => ({ elements: ids.map((id) => ({ id })) });
+  const orders: Parameters<typeof cloverAnswers>[0] = {
+    X: {
+      paymentState: 'PAID',
+      payments: [
+        { result: 'SUCCESS', createdTime: before, lineItemPayments: covers(['a']) },
+        { result: 'SUCCESS', createdTime: after, lineItemPayments: covers([...many.map((l) => l.id), 'eggs']) },
+      ],
+      lines: [line('a'), ...many, line('eggs', 'I1')],
+    },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a paid Clover sale lowers its vendor’s count once, a refunded line raises it, only with Clover’s auth code', async () => {
+  await sellsAt('clover', 0);
+  const [before, after, later] = ['2026-05-15T00:00:00Z', '2026-07-01T12:00:00Z', '2026-07-02T12:00:00Z'].map(Date.parse);
+  const eggs = (id: string, more: Record<string, unknown> = {}) => ({ id, item: { id: 'I1' }, price: 300, ...more });
+  const orders: Parameters<typeof cloverAnswers>[0] = {
+    C1: { paymentState: 'PAID', paid: after, lines: [eggs('l1'), eggs('l2', { unitQty: 2000 }), eggs('l4', { unitQty: 0 }), { id: 'l3', item: { id: 'I9' }, price: 100 }] },
+    UNPAID: { paymentState: 'OPEN', lines: [eggs('l1')] },
+    EARLY: { paymentState: 'REFUNDED', paid: before, refunded: before, lines: [eggs('l1', { refunded: true })] },
+    SWAPPED: { paymentState: 'PAID', paid: before, lines: [eggs('old', { exchanged: true, createdTime: before }), eggs('new', { createdTime: after })] },
+    SPLIT: {
+      paymentState: 'PAID',
+      payments: [
+        { result: 'SUCCESS', createdTime: before, lineItemPayments: { elements: [{ id: 'a' }] } },
+        { result: 'SUCCESS', createdTime: after, lineItemPayments: { elements: [{ id: 'b' }] } },
+      ],
+      lines: [{ id: 'a', item: { id: 'I9' }, price: 100, createdTime: before }, eggs('b', { createdTime: before })],
+    },
+    PART: {
+      paymentState: 'PARTIALLY_PAID',
+      payments: [{ result: 'SUCCESS', createdTime: after, lineItemPayments: { elements: [{ id: 'mine' }] } }],
+      lines: [eggs('mine'), eggs('unpaid')],
+    },
+    TRIAL: { paymentState: 'PAID', paid: after, test: true, lines: [eggs('t')] },
+    TOPPED: { paymentState: 'PAID', paid: before, payments: [{ result: 'SUCCESS', createdTime: before }, { result: 'SUCCESS', createdTime: after }], lines: [eggs('first', { createdTime: before })] },
+    OFFLINE: { paymentState: 'PAID', paid: after, offline: before, lines: [eggs('l1')] },
+    MANY: { paymentState: 'PAID', paid: after, lines: [...Array.from({ length: 150 }, (_, n) => ({ id: `x${n}`, item: { id: 'I9' }, price: 1 })), eggs('last')] },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent({ verificationCode: 'abc' }, '')).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:C1'), 'wrong')).status).toBe(401);
+    expect((await cloverEvent(cloverOrders('O:C1'), '')).status).toBe(401);
+    expect(await shelf()).toBe(5);
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:UNPAID', 'O:EARLY', 'O:OFFLINE', 'O:SWAPPED', 'O:TOPPED', 'O:SPLIT', 'O:PART', 'O:TRIAL', 'I:I1'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    expect((await cloverEvent(cloverOrders('O:C1'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    await db.execute("UPDATE stock SET count = 3");
+    const lowered = (await db.execute("SELECT id FROM stock_changes WHERE id LIKE 'cl:%' ORDER BY id")).rows.map((r) => r.id);
+    expect(lowered).toEqual(['cl:C1:l1', 'cl:C1:l2', 'cl:C1:l4', 'cl:SPLIT:b', 'cl:SWAPPED:new']);
+    orders.C1 = { ...orders.C1, paymentState: 'PARTIALLY_REFUNDED', refunded: later, lines: [eggs('l1', { refunded: true }), ...orders.C1.lines.slice(1)] };
+    orders.EARLY = { ...orders.EARLY, refunded: later };
+    expect((await cloverEvent(cloverOrders('O:C1', 'O:EARLY'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    expect((await cloverEvent(cloverOrders('O:MANY'))).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect(await salesRows()).toEqual([
+      ['cl:C1:l1', 1, 300], ['cl:C1:l1:refund', -1, -300], ['cl:C1:l2', 2, 600], ['cl:C1:l4', 1, 300],
+      ['cl:EARLY:l1', 1, 300], ['cl:EARLY:l1:refund', -1, -300], ['cl:MANY:last', 1, 300], ['cl:OFFLINE:l1', 1, 300], ['cl:SPLIT:b', 1, 300], ['cl:SWAPPED:new', 1, 300], ['cl:SWAPPED:old', 1, 300], ['cl:SWAPPED:old:refund', -1, -300], ['cl:TOPPED:first', 1, 300],
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('two Clover sales at once share one token refresh and both lower the count', async () => {
+  await sellsAt('clover', 1);
+  const sold = { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] };
+  const orders = cloverAnswers({ A: sold, B: sold });
+  let spent: Promise<void> | undefined;
+  const refreshes: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/refresh') {
+      refreshes.push(JSON.parse(String(init?.body)).refresh_token);
+      if (spent) {
+        await spent;
+        return new Response('{}', { status: 400 });
+      }
+      spent = new Promise((r) => setTimeout(r, 20));
+      await spent;
+      return Response.json({ access_token: 'new', refresh_token: 'r2', access_token_expiration: 4_102_444_800 });
+    }
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer new');
+    return orders(url, init);
+  });
+  try {
+    const statuses = (await Promise.all([cloverEvent(cloverOrders('O:A')), cloverEvent(cloverOrders('O:B'))])).map((r) => r.status);
+    expect(statuses).toEqual([200, 200]);
+    expect(refreshes).toEqual(['r1', 'r1']);
+    expect(await shelf()).toBe(3);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a refund raises the product its sale lowered, even after the item moved to another vendor', async () => {
+  await sellsAt('clover', 0);
+  const sold = { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] };
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: sold };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    await db.batch(
+      [
+        "INSERT INTO organization (id, name, slug, createdAt) VALUES ('bakery', 'Bakery', 'bakery', '2026-01-01')",
+        "INSERT INTO products (id, name, org_id) VALUES ('p2', 'Eggs', 'bakery')",
+        "INSERT INTO org_stores VALUES ('bakery', '1')",
+        "INSERT INTO stock VALUES ('1', 'p2', 5)",
+        "UPDATE register_items SET org_id = 'bakery', product_id = 'p2'",
+      ],
+      'write',
+    );
+    orders.X = { ...sold, paymentState: 'REFUNDED', refunded: Date.parse('2026-07-02T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, refunded: true }] };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    const counts = (await db.execute("SELECT product_id, count FROM stock WHERE store_id = '1' ORDER BY product_id")).rows.map((r) => [r.product_id, r.count]);
+    expect(counts).toEqual([['p1', 5], ['p2', 5]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a refund gives back only what its sale took from the shelf', async () => {
+  await sellsAt('clover', 0);
+  await db.execute("UPDATE stock SET count = 1");
+  const sold = { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, unitQty: 3000 }] };
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: sold };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    orders.X = { ...sold, paymentState: 'CREDITED', refunded: Date.parse('2026-07-02T12:00:00Z') };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a Clover exchange gives back the exchanged item before counting its replacement', async () => {
+  await sellsAt('clover', 0);
+  await db.batch(["INSERT INTO products (id, name, org_id) VALUES ('p2', 'Milk', 'farm')", "INSERT INTO stock VALUES ('1', 'p2', 5)", `INSERT INTO register_items VALUES ('1', 'I2', 'farm', 'p2', 0)`], 'write');
+  const paid = Date.parse('2026-07-01T12:00:00Z');
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  const counts = async () => (await db.execute("SELECT product_id, count FROM stock WHERE store_id = '1' ORDER BY product_id")).rows.map((r) => [r.product_id, r.count]);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await counts()).toEqual([['p1', 4], ['p2', 5]]);
+    orders.X = { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, exchanged: true }, { id: 'l2', item: { id: 'I2' }, price: 300 }] };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await counts()).toEqual([['p1', 5], ['p2', 4]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a voided Clover payment gives its count back, paying again lowers it again, and a partly paid order waits until it is paid', async () => {
+  await sellsAt('clover', 0);
+  const [paid, repaid] = ['2026-07-01T12:00:00Z', '2026-07-02T12:00:00Z'].map(Date.parse);
+  const eggs = { id: 'l1', item: { id: 'I1' }, price: 300 };
+  const half = { result: 'SUCCESS', createdTime: paid, lineItemPayments: { elements: [{ id: 'h1', percentage: 5000 }] } };
+  const orders: Parameters<typeof cloverAnswers>[0] = {
+    X: { paymentState: 'PAID', paid, lines: [eggs] },
+    P: { paymentState: 'PARTIALLY_PAID', payments: [half], lines: [{ ...eggs, id: 'h1' }] },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    orders.X = { paymentState: 'OPEN', payments: [{ result: 'VOIDED', createdTime: paid }], lines: [eggs] };
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    orders.X = { paymentState: 'PAID', payments: [{ result: 'VOIDED', createdTime: paid }, { result: 'SUCCESS', createdTime: repaid }], lines: [eggs] };
+    orders.P = { ...orders.P, paymentState: 'PAID', payments: [half, { ...half, createdTime: repaid }] };
+    expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
+    expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
+    expect(await shelf()).toBe(3);
+    expect(await salesRows()).toEqual([['cl:P:h1', 1, 300], ['cl:X:l1', 1, 300], ['cl:X:l1:1', 1, 300], ['cl:X:l1:refund', -1, -300]]);
+    orders.Y = { paymentState: 'PAID', paid, lines: [{ ...eggs, id: 'y1' }, { ...eggs, id: 'y2', unitQty: 2000 }] };
+    expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
+    expect(await shelf()).toBe(0);
+    orders.Y = { paymentState: 'PAID', payments: [{ result: 'VOIDED', createdTime: paid }, { result: 'SUCCESS', createdTime: repaid }], lines: [{ ...eggs, id: 'y1' }] };
+    expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
+    expect(await shelf()).toBe(2);
+    delete orders.Y;
+    expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
+    expect(await shelf()).toBe(3);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('an older Clover read that finishes after a newer one changes nothing', async () => {
+  await sellsAt('clover', 0);
+  const paid = Date.parse('2026-07-01T12:00:00Z');
+  const sold = { paymentState: 'PAID', paid, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] };
+  const refunded = { ...sold, paymentState: 'REFUNDED', refunded: paid + 1000, lines: [{ id: 'l1', item: { id: 'I1' }, price: 300, refunded: true }] };
+  const answers = { old: cloverAnswers({ X: sold }, () => 2), new: cloverAnswers({ X: refunded }, () => 3) };
+  let phase: keyof typeof answers = 'old';
+  let reached = () => {};
+  let release = () => {};
+  const atReread = new Promise<void>((r) => (reached = r));
+  const held = new Promise<void>((r) => (release = r));
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = answers.old;
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
+    globalThis.fetch = asFetch(async (url, init) => {
+      const mine = phase;
+      const u = new URL(url);
+      if (mine === 'old' && !u.searchParams.get('expand') && u.pathname.endsWith('/orders/X')) {
+        reached();
+        await held;
+      }
+      return answers[mine](url, init);
+    });
+    const late = cloverEvent(cloverOrders('O:X'));
+    await atReread;
+    phase = 'new';
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(5);
+    release();
+    expect((await late).status).toBe(200);
+    expect(await shelf()).toBe(5);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a Clover order that changes while it is read is read again on Clover’s retry', async () => {
+  await sellsAt('clover', 0);
+  let version = 0;
+  const orders: Parameters<typeof cloverAnswers>[0] = { X: { paymentState: 'PAID', paid: Date.parse('2026-07-01T12:00:00Z'), lines: [{ id: 'l1', item: { id: 'I1' }, price: 300 }] } };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = cloverAnswers(orders, () => version++);
+  try {
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(500);
+    expect(await shelf()).toBe(5);
+    globalThis.fetch = cloverAnswers(orders);
+    expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
+    expect(await shelf()).toBe(4);
   } finally {
     globalThis.fetch = realFetch;
   }
