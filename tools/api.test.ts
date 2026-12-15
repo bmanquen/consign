@@ -1822,6 +1822,59 @@ test('a vendor’s first recount at a store that another vendor frees an item at
   }
 });
 
+test('a count saved from before the owner approved the store is redone after it syncs', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  const links = await connectLinks();
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'C1', name: 'farm' }] });
+    if (u.pathname.endsWith('/items')) return Response.json({ elements: [{ id: 'I1', name: 'Eggs', categories: { elements: [{ id: 'C1' }] } }] });
+    return Response.json({});
+  });
+  const { gates, restore: unhold } = holdCountWrites('farm', 2);
+  try {
+    const stale = call('GET', '/stores/1/matches', undefined, farm);
+    await gates[0].counting;
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    await gates[1].counting;
+    gates[0].release();
+    await stale;
+    gates[1].release();
+    await settled();
+    unhold();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect(emails.length).toBe(1);
+  } finally {
+    unhold();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a business with nobody in it when its products are ready is told once someone joins', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('farm', 0)");
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  try {
+    await db.execute("UPDATE member SET organizationId = 'offbyone' WHERE userId = 'farm@example.com'");
+    expect((await call('POST', '/names/check.farm', { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    expect(emails.length).toBe(0);
+    await db.execute("UPDATE member SET organizationId = 'farm' WHERE userId = 'farm@example.com'");
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    restore();
+  }
+});
+
 test('a lookup that fails before the email goes out leaves the vendor to be told on the next try', async () => {
   const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
   const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);

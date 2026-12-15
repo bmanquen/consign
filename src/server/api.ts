@@ -320,6 +320,7 @@ const saveClover = async (db: Client, key: string, merchantId: string, t: Clover
 const answerRequests = (store: string) => [
   { sql: `INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE store_id = ? AND ${OPEN}`, args: [store] },
   { sql: `UPDATE store_requests SET status = 'connected' WHERE store_id = ? AND ${OPEN}`, args: [store] },
+  { sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE store_id = ?', args: [store] },
 ];
 const cloverPost = async (path: string, body: Record<string, string>) => {
   const res = await fetch(cloverHosts().api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -851,7 +852,7 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
       'read',
     );
     const [to, name] = [people.rows.map((r) => String(r.email)), String(named.rows[0]?.name ?? '')];
-    if (!to.length || !name) return;
+    if (!to.length || !name) throw new Error(`Nobody to tell that ${name || store} is synced`);
     const ready = items === 1 ? '1 product is' : `${items} products are`;
     await mail(to, `${name} is synced`, `${name} is synced. ${ready} ready to confirm.\n\nOpen ${name} in Consign’s Stores tab to add them.`);
   } catch (e) {
