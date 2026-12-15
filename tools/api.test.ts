@@ -2123,6 +2123,44 @@ test('a vendor who opens the checklist while the email is being sent is not emai
   }
 });
 
+test('every member of a large business gets their own ready email, within Resend’s limits', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const now = new Date().toISOString();
+  const people = Array.from({ length: 101 }, (_, n) => `p${n}@example.com`);
+  await db.batch(
+    people.flatMap((email) => [
+      { sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?1, ?1, 1, ?2, ?2)', args: [email, now] },
+      { sql: "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?1, 'farm', ?1, 'member', ?2)", args: [email, now] },
+    ]),
+    'write',
+  );
+  const catalog = globalThis.fetch;
+  const got: string[][] = [];
+  const keys: string[] = [];
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    const body: unknown = JSON.parse(String(init?.body));
+    const emails: unknown[] = Array.isArray(body) ? body : [body];
+    const to = emails.map((e) => [typeof e === 'object' && e !== null ? Reflect.get(e, 'to') : undefined].flat().map(String));
+    if (emails.length > 100 || to.some((t) => t.length > 50)) return Response.json({ name: 'validation_error' }, { status: 422 });
+    got.push(...to);
+    keys.push(new Headers(init?.headers).get('idempotency-key') ?? '');
+    return Response.json({ data: emails.map((_, n) => ({ id: `e${n}` })) });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(got.every((t) => t.length === 1)).toBe(true);
+    expect(got.flat().sort()).toEqual(['farm@example.com', ...people].sort());
+    expect(new Set(keys).size).toBe(keys.length);
+  } finally {
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
 test('an email Resend refused is still sent once Resend takes it, even a day later', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
