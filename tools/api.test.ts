@@ -1663,13 +1663,83 @@ test('the count retries a catalog read that failed, and stays right through conf
     expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
     const eggs = String((await db.execute("SELECT id FROM products WHERE name = 'Eggs'")).rows[0].id);
     expect((await call('DELETE', `/products/${eggs}`, undefined, farm)).status).toBe(200);
+    globalThis.fetch = asFetch(async () => new Response(null, { status: 503 }));
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
     await settled();
+    globalThis.fetch = working;
     expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
     await settled();
     expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
     expect(emails.length).toBe(1);
   } finally {
     globalThis.fetch = working;
+    restore();
+  }
+});
+
+test('a checklist read that overlaps a confirm never saves the item as still to confirm', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  const batch = db.batch.bind(db);
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  let reached = () => {};
+  const counting = new Promise<void>((done) => (reached = done));
+  db.batch = async (stmts, mode) => {
+    if (stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('INSERT INTO to_confirm'))) {
+      reached();
+      await held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    const slow = call('GET', '/stores/1/matches', undefined, farm);
+    await counting;
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    release();
+    expect((await slow).status).toBe(200);
+    expect((await db.execute("SELECT items FROM to_confirm WHERE org_id = 'Sunrise Farm'")).rows.map((r) => r.items)).toEqual([0]);
+  } finally {
+    db.batch = batch;
+    restore();
+  }
+});
+
+test('an item both vendors match leaves the other vendor’s count once one confirms it', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  const restore = await cloverStore(['Sunrise Farm', 'Sunrise Bakery'], [
+    { id: 'I1', name: 'Gift Box', categories: ['Sunrise Farm', 'Sunrise Bakery'] },
+    { id: 'I2', name: 'Bread', categories: ['Sunrise Bakery'] },
+  ]);
+  try {
+    await toConfirm(bakery);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    await toConfirm(bakery);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a vendor the admin takes off a store and puts back is counted again', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const items = [{ id: 'I1', name: 'Eggs', categories: ['farm'] }];
+  const restore = await cloverStore(['farm'], items);
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect((await call('DELETE', '/orgs/farm/stores/1', undefined, await admin())).status).toBe(200);
+    items.push({ id: 'I2', name: 'Honey', categories: ['farm'] });
+    expect((await call('POST', '/orgs/farm/stores', { storeId: '1' }, await admin())).status).toBe(200);
+    await toConfirm(farm);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+  } finally {
     restore();
   }
 });
