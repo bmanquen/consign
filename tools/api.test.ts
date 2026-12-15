@@ -2136,6 +2136,28 @@ test('a checklist that counted before the name check is approved does not silenc
   }
 });
 
+test('a checklist whose every count attempt loses to a newer change shows nothing it would not count as telling the vendor', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const { gates, restore: unhold } = holdCountWrites('farm', 3);
+  try {
+    const checklist = json('GET', '/stores/1/matches', undefined, farm);
+    for (const gate of gates) {
+      await gate.counting;
+      await db.execute("UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = 'farm'");
+      gate.release();
+    }
+    const shown = (await checklist).items.length;
+    unhold();
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual(shown ? [] : [['farm@example.com']]);
+  } finally {
+    unhold();
+    restore();
+  }
+});
+
 test('a lost database answer before the email goes out leaves it to be sent, even a day later', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);

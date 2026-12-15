@@ -930,7 +930,7 @@ async function recount(db: Client, org: string, store: string, seen: number, mai
     if (m.state === 'unreadable' || (await countToConfirm(db, org, store, m, seen, mail))) return m;
     if (tries === 3) {
       await db.execute({ sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ? AND store_id = ?', args: [org, store] });
-      return m;
+      return { state: 'unreadable', items: [], confirmed: new Map() };
     }
     [seen, read] = [await countVersion(db, org, store), storeCatalog];
   }
