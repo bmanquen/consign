@@ -1754,7 +1754,7 @@ test('a recount that started before another vendor freed an item, or before a na
     expect((await call('DELETE', `/products/${box}`, undefined, farm)).status).toBe(200);
     freeing.release();
     await before;
-    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
     await settled();
     expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
   } finally {
@@ -1763,7 +1763,7 @@ test('a recount that started before another vendor freed an item, or before a na
 });
 
 test('a checking result saved after the name is approved is redone', async () => {
-  const farm = await vendorToken('farm', 'farm@example.com');
+  await vendorToken('farm', 'farm@example.com');
   const bakery = await vendorToken('bakery', 'bakery@example.com');
   await db.execute("INSERT INTO name_checks VALUES ('bakery', 0)");
   const restore = await cloverStore(['farm', 'bakery'], [{ id: 'I1', name: 'Gift Box', categories: ['farm', 'bakery'] }]);
@@ -1821,7 +1821,7 @@ test('a vendor’s first recount at a store that another vendor frees an item at
     expect((await call('DELETE', `/products/${box}`, undefined, farm)).status).toBe(200);
     first.release();
     await before;
-    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
     await settled();
     expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
   } finally {
@@ -1829,7 +1829,7 @@ test('a vendor’s first recount at a store that another vendor frees an item at
   }
 });
 
-test('a count saved from before the owner approved the store is redone after it syncs', async () => {
+test('a count saved from before the owner approved the store is redone after it syncs, and the checklist that redid it counts as telling the vendor', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
   const links = await connectLinks();
@@ -1845,19 +1845,19 @@ test('a count saved from before the owner approved the store is redone after it 
   });
   const { gates, restore: unhold } = holdCountWrites('farm', 2);
   try {
-    const stale = call('GET', '/stores/1/matches', undefined, farm);
+    const stale = json('GET', '/stores/1/matches', undefined, farm);
     await gates[0].counting;
     const start = await get(links.clover);
     const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
     expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
     await gates[1].counting;
     gates[0].release();
-    await stale;
+    expect((await stale).state).toBe('ready');
     gates[1].release();
     await settled();
     unhold();
     expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
-    expect(emails.length).toBe(1);
+    expect(emails.length).toBe(0);
   } finally {
     unhold();
     globalThis.fetch = realFetch;
@@ -1918,6 +1918,35 @@ test('one approval that recounts several vendors never saves a vendor’s count 
     globalThis.fetch = realFetch;
   }
 });
+
+for (const background of [true, false])
+  test(`two recounts ${background ? 'in the background' : 'from the checklist'} that start from the same count keep the newer catalog’s count`, async () => {
+    const farm = await vendorToken('farm', 'farm@example.com');
+    const items = [{ id: 'I1', name: 'Eggs', categories: ['farm'] }];
+    const restore = await cloverStore(['farm'], items);
+    const { gates, restore: unhold } = holdCountWrites('farm', 2);
+    try {
+      const recount = async () => {
+        const answered = background ? toConfirm(farm) : json('GET', '/stores/1/matches', undefined, farm);
+        return background ? (await answered, settled()) : answered;
+      };
+      const older = recount();
+      await gates[0].counting;
+      items.push({ id: 'I2', name: 'Honey', categories: ['farm'] });
+      const newer = recount();
+      await gates[1].counting;
+      gates[0].release();
+      await older;
+      gates[1].release();
+      await newer;
+      await toConfirm(farm);
+      await settled();
+      expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+    } finally {
+      unhold();
+      restore();
+    }
+  });
 
 test('a vendor that removes a store while its recount is starting is neither counted nor emailed there', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
@@ -2033,6 +2062,35 @@ test('an email Resend took but whose answer was lost is not sent again', async (
     expect([...kept.keys()]).toEqual(['ready/farm/1']);
     expect((await db.execute("SELECT told_at IS NOT NULL AS told FROM to_confirm WHERE org_id = 'farm'")).rows[0].told).toBe(1);
   } finally {
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('an email whose answer was lost is not sent again a day later, after Resend forgets it', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let delivered = 0;
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    delivered++;
+    throw new Error('answer lost');
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(delivered).toBe(1);
+    setSystemTime(new Date(Date.now() + 25 * 3_600_000));
+    for (let tries = 0; tries < 2; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(delivered).toBe(1);
+    expect((await db.execute("SELECT told_at IS NOT NULL AS told FROM to_confirm WHERE org_id = 'farm'")).rows[0].told).toBe(1);
+  } finally {
+    setSystemTime();
     globalThis.fetch = catalog;
     restore();
   }
