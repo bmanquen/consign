@@ -1180,9 +1180,18 @@ test('asking to sync puts the store on the list at once as pending; declining ke
   const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
   const cookie = start.headers.get('set-cookie')?.split(';')[0] ?? '';
   const realFetch = globalThis.fetch;
-  globalThis.fetch = squareAnswers([{ id: 'L1', name: 'Farm Stand', status: 'ACTIVE' }]);
+  const answers = squareAnswers([{ id: 'L1', name: 'Farm Stand', status: 'ACTIVE' }]);
+  const catalog = {
+    objects: [
+      { type: 'CATEGORY', id: 'K1', category_data: { name: 'farm' } },
+      { type: 'ITEM', id: 'T1', item_data: { name: 'Eggs', categories: [{ id: 'K1' }], variations: [{ id: 'V1', item_variation_data: { name: 'Regular' } }] } },
+    ],
+  };
+  globalThis.fetch = asFetch(async (url, init) => (url.includes('/v2/catalog/list') ? Response.json(catalog) : answers(url, init)));
   try {
     expect((await get(`/square/callback?code=c&state=${state}`, cookie)).status).toBe(200);
+    await settled();
+    expect(emails.map((e) => [e.to, e.text.split('\n')[0]])).toEqual([[['farm@example.com'], 'Farm Stand is synced. 1 product is ready to confirm.']]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1519,6 +1528,8 @@ test('a vendor not found at a store names itself there, and matches once the adm
     const [ask] = await json('GET', '/names', undefined, await admin());
     expect([ask.kind, ask.business, ask.store, ask.name]).toEqual(['name', 'Sunrise Farm', 'Co-op', 'Sunrise Farms - Ann']);
     expect((await call('POST', `/names/${encodeURIComponent(ask.id)}`, { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    expect(emails.map((e) => e.text.split('\n')[0])).toEqual(['Co-op is synced. 1 product is ready to confirm.']);
     expect(await matchIds(farm)).toEqual(['I1']);
   } finally {
     restore();
@@ -1549,18 +1560,22 @@ test('the owner approving a store emails each vendor found there once, and the S
     return get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '');
   };
   const realFetch = globalThis.fetch;
+  let itemReads = 0;
   globalThis.fetch = asFetch(async (url) => {
     const u = new URL(url);
     if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
     if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'C1', name: 'Sunrise Farm' }] });
-    if (u.pathname.endsWith('/items'))
+    if (u.pathname.endsWith('/items')) {
+      itemReads++;
       return Response.json({ elements: ['Eggs', 'Honey'].map((name, n) => ({ id: `I${n}`, name, categories: { elements: [{ id: 'C1' }] } })) });
+    }
     return Response.json({});
   });
   try {
     expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
     expect((await approve()).status).toBe(200);
     await settled();
+    expect(itemReads).toBe(1);
     expect(emails).toEqual([
       { to: ['farm@example.com', 'hill@example.com'], subject: 'Co-op is synced', text: 'Co-op is synced. 2 products are ready to confirm.\n\nOpen Co-op in Consign’s Stores tab to add them.' },
     ]);
@@ -1623,6 +1638,38 @@ test('a vendor at a synced store is counted from its Stores list once, again aft
     expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
     expect(emails.length).toBe(1);
   } finally {
+    restore();
+  }
+});
+
+test('the count retries a catalog read that failed, and stays right through confirms at once and a deleted product', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [
+    { id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'Honey', categories: ['Sunrise Farm'] },
+  ]);
+  const working = globalThis.fetch;
+  try {
+    globalThis.fetch = asFetch(async () => new Response(null, { status: 503 }));
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    globalThis.fetch = working;
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+    expect(emails.length).toBe(1);
+    const confirm = (itemId: string) => call('POST', '/stores/1/matches', { items: [{ itemId, productId: '', count: 1 }] }, farm);
+    expect((await Promise.all([confirm('I1'), confirm('I2')])).map((r) => r.status)).toEqual([200, 200]);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    const eggs = String((await db.execute("SELECT id FROM products WHERE name = 'Eggs'")).rows[0].id);
+    expect((await call('DELETE', `/products/${eggs}`, undefined, farm)).status).toBe(200);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect(emails.length).toBe(1);
+  } finally {
+    globalThis.fetch = working;
     restore();
   }
 });

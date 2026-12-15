@@ -846,22 +846,31 @@ async function countToConfirm(db: Client, org: string, store: string, items: num
 const announce = (db: Client, server: Server, vendorsAt: InStatement) =>
   server.later(async () => {
     const found = await db.execute(vendorsAt).catch((e) => console.error('Finding stores to count products to confirm at failed:', e));
+    const catalogs = new Map<string, ReturnType<typeof storeCatalog>>();
+    const read = (d: Client, store: string) => {
+      const kept = catalogs.get(store) ?? storeCatalog(d, store);
+      catalogs.set(store, kept);
+      return kept;
+    };
     for (const r of found?.rows ?? []) {
       const [org, store] = [String(r.org_id), String(r.store_id)];
+      const recountLater = { sql: 'UPDATE to_confirm SET items = NULL WHERE org_id = ? AND store_id = ? AND told_at IS NULL', args: [org, store] };
       try {
-        const m = await matched(db, org, store);
-        if (m.state !== 'unreadable') await countToConfirm(db, org, store, openMatches(m), server.mail);
+        const m = await matched(db, org, store, read);
+        if (m.state === 'unreadable') await db.execute(recountLater);
+        else await countToConfirm(db, org, store, openMatches(m), server.mail);
       } catch (e) {
         console.error('Counting products to confirm at', store, 'failed:', e);
+        await db.execute(recountLater).catch(() => undefined);
       }
     }
   });
 const vendorsAtStore = (store: string): InStatement => ({ sql: 'SELECT org_id, store_id FROM org_stores WHERE store_id = ?', args: [store] });
 
 type Matched = { state: string; items: CatalogItem[]; confirmed: Map<string, string> };
-async function matched(db: Client, org: string, store: string): Promise<Matched> {
+async function matched(db: Client, org: string, store: string, read = storeCatalog): Promise<Matched> {
   if (!(await isChecked(db, org))) return { state: 'checking', items: [], confirmed: new Map() };
-  const catalog = await storeCatalog(db, store).catch(() => null);
+  const catalog = await read(db, store).catch(() => null);
   if (catalog === undefined) return { state: 'unsynced', items: [], confirmed: new Map() };
   if (catalog === null) return { state: 'unreadable', items: [], confirmed: new Map() };
   const names = await namesAt(db, org, store);
@@ -1375,7 +1384,15 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
               ]
             : []),
           { sql: `DELETE FROM ${list} WHERE id = ?2${gone}`, args: [org, id] },
-          ...(list === 'products' ? [{ sql: 'DELETE FROM register_items WHERE org_id = ?1 AND product_id = ?2 AND NOT EXISTS (SELECT 1 FROM products WHERE id = ?2)', args: [org, id] }] : []),
+          ...(list === 'products'
+            ? [
+                {
+                  sql: 'UPDATE to_confirm SET items = NULL WHERE org_id = ?1 AND store_id IN (SELECT store_id FROM register_items WHERE org_id = ?1 AND product_id = ?2) AND NOT EXISTS (SELECT 1 FROM products WHERE id = ?2)',
+                  args: [org, id],
+                },
+                { sql: 'DELETE FROM register_items WHERE org_id = ?1 AND product_id = ?2 AND NOT EXISTS (SELECT 1 FROM products WHERE id = ?2)', args: [org, id] },
+              ]
+            : []),
           // Keeps the highest number deleted, so an old build's add never takes it again.
           { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?2) ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },
           { sql: `DELETE FROM stock WHERE ${list === 'stores' ? 'store_id' : 'product_id'} = ?1 AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1)`, args: [id] },
@@ -1458,9 +1475,9 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           },
         );
       }
+      writes.push({ sql: `UPDATE to_confirm SET items = max(0, items - ?2) WHERE org_id = ?3 AND store_id = ?1 AND ${linked}`, args: [id, picks.length, org] });
       const done = await db.batch(writes, 'write').then((rs) => rs.some((r) => r.rowsAffected > 0), () => null);
       if (done === false) return removed();
-      if (done) await countToConfirm(db, org, id, open.size);
       return done ? send({ ok: true }) : send({ error: 'Someone confirmed some of these products already. The list is up to date now.' }, 409);
     }
     case 'POST :list/:id/name': {
