@@ -2089,6 +2089,53 @@ test('a checklist whose count lost to a newer one and then could not read the ca
   }
 });
 
+test('a checklist that counted before the name check is approved does not silence the email the approval brings', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('farm', 0)");
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const [execute, batch] = [db.execute.bind(db), db.batch.bind(db)];
+  const gate = () => {
+    let [reached, release] = [() => {}, () => {}];
+    const at = new Promise<void>((done) => (reached = done));
+    const held = new Promise<void>((done) => (release = done));
+    return { at, held, reached, release };
+  };
+  const [telling, looking] = [gate(), gate()];
+  const checklistTells = (t: unknown) => sqlOf(t).startsWith('UPDATE to_confirm SET told_at') && sqlOf(t).includes('told_at IS NULL');
+  db.execute = async (stmt) => {
+    if (checklistTells(stmt)) {
+      telling.reached();
+      await telling.held;
+    }
+    return execute(stmt);
+  };
+  db.batch = async (stmts, mode) => {
+    if (stmts.some(checklistTells)) {
+      telling.reached();
+      await telling.held;
+    }
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      looking.reached();
+      await looking.held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    const checklist = json('GET', '/stores/1/matches', undefined, farm);
+    await telling.at;
+    expect((await call('POST', '/names/check.farm', { approve: true }, await admin())).status).toBe(200);
+    await looking.at;
+    telling.release();
+    const shown = (await checklist).items.length;
+    looking.release();
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual(shown ? [] : [['farm@example.com']]);
+  } finally {
+    Object.assign(db, { execute, batch });
+    restore();
+  }
+});
+
 test('a lost database answer before the email goes out leaves it to be sent, even a day later', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
