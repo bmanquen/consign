@@ -1981,6 +1981,75 @@ test('a recount of a store whose Clover merchant moves to another store meanwhil
   }
 });
 
+test('a ready email already claimed is not sent once the store’s Clover merchant moves to another store', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories') || u.pathname.endsWith('/items')) return catalog(url, init);
+    return Response.json({});
+  });
+  await addStore('Market');
+  const market = String((await db.execute("SELECT id FROM stores WHERE name = 'Market'")).rows[0].id);
+  const links: { clover: string } = await json('GET', `/stores/${market}/connect`, undefined, await admin());
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const batch = db.batch.bind(db);
+  let [reached, release] = [() => {}, () => {}];
+  const looking = new Promise<void>((done) => (reached = done));
+  const held = new Promise<void>((done) => (release = done));
+  db.batch = async (stmts, mode) => {
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      reached();
+      await held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    await toConfirm(farm);
+    await looking;
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    release();
+    await settled();
+    expect(emails).toEqual([]);
+  } finally {
+    db.batch = batch;
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('a lost database answer before the email goes out leaves it to be sent, even a day later', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const execute = db.execute.bind(db);
+  let lose = true;
+  db.execute = async (stmt) => {
+    const answer = await execute(stmt);
+    if (lose && sqlOf(stmt).includes('SET asked_at = coalesce')) {
+      lose = false;
+      throw new Error('answer lost');
+    }
+    return answer;
+  };
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(emails).toEqual([]);
+    setSystemTime(new Date(Date.now() + 25 * 3_600_000));
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    setSystemTime();
+    db.execute = execute;
+    restore();
+  }
+});
+
 test('a vendor that removes a store while its recount is starting is neither counted nor emailed there', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);

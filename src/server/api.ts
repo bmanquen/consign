@@ -844,7 +844,7 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
   const [claim, now] = [crypto.randomUUID(), Date.now()];
   const unclaimed = `told_at IS NULL AND (claim IS NULL OR claimed_at < ?4 - ${CLAIM_MS}) AND ${linked}`;
   let counted: boolean | undefined;
-  let firstTry = false;
+  let [firstTry, mailed] = [false, false];
   try {
     const [wrote, told, still] = await db.batch(
       [
@@ -879,12 +879,17 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
     if (!to.length || !name) throw new Error(`Nobody to tell that ${name || store} is synced`);
     const ready = items === 1 ? '1 product is' : `${items} products are`;
     firstTry = asked === null || asked === undefined;
-    await db.execute({ sql: 'UPDATE to_confirm SET asked_at = coalesce(asked_at, ?) WHERE org_id = ? AND store_id = ? AND claim = ?', args: [Date.now(), org, store, claim] });
+    const due = await db.execute({
+      sql: `UPDATE to_confirm SET asked_at = coalesce(asked_at, ?4) WHERE org_id = ?1 AND store_id = ?2 AND claim = ?3 AND items > 0 AND ${linked}`,
+      args: [org, store, claim, Date.now()],
+    });
+    if (!due.rowsAffected) throw new Error(`${name} changed before its ready email went out`);
+    mailed = true;
     await mail(to, `${name} is synced`, `${name} is synced. ${ready} ready to confirm.\n\nOpen ${name} in Consign’s Stores tab to add them.`, `ready/${org}/${store}`);
     await db.execute({ sql: 'UPDATE to_confirm SET told_at = ? WHERE org_id = ? AND store_id = ? AND claim = ?', args: [Date.now(), org, store, claim] });
     return counted;
   } catch (e) {
-    const refused = firstTry && e instanceof Refused;
+    const refused = firstTry && (!mailed || e instanceof Refused);
     await db
       .execute({ sql: 'UPDATE to_confirm SET claim = NULL, asked_at = iif(?, NULL, asked_at) WHERE org_id = ? AND store_id = ? AND claim = ?', args: [refused, org, store, claim] })
       .catch(() => undefined);
