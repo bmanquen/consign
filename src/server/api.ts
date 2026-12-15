@@ -849,7 +849,7 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
         },
         mail
           ? { sql: `UPDATE to_confirm SET claim = ?3, claimed_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND ${unclaimed} RETURNING items`, args: [org, store, claim, now] }
-          : { sql: `UPDATE to_confirm SET told_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND ${unclaimed} RETURNING items`, args: [org, store, claim, now] },
+          : { sql: `UPDATE to_confirm SET told_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND told_at IS NULL AND ${linked} RETURNING items`, args: [org, store, claim, now] },
         { sql: `SELECT asked_at FROM to_confirm WHERE org_id = ?1 AND store_id = ?2 AND ${linked}`, args: [org, store] },
       ],
       'write',

@@ -2096,6 +2096,33 @@ test('an email whose answer was lost is not sent again a day later, after Resend
   }
 });
 
+test('a vendor who opens the checklist while the email is being sent is not emailed again after that send fails', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  let fail = () => {};
+  let sending = () => {};
+  const started = new Promise<void>((done) => (sending = done));
+  let tries = 0;
+  server.mail = async () => {
+    tries++;
+    if (tries > 1) return;
+    sending();
+    await new Promise<void>((_, reject) => (fail = () => reject(new Error('Resend down'))));
+  };
+  try {
+    await toConfirm(farm);
+    await started;
+    expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('ready');
+    fail();
+    await settled().catch(() => undefined);
+    await toConfirm(farm);
+    await settled();
+    expect(tries).toBe(1);
+  } finally {
+    restore();
+  }
+});
+
 test('an email claim that neither sent nor let go is tried again once it expires', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
