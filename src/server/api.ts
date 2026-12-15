@@ -3,7 +3,7 @@
 // server.ts serves it on 127.0.0.1:8787 for local dev and Exact's tests.
 import type { Client, InStatement, Transaction } from '@libsql/client/web';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import type { Auth, Mail } from './auth';
+import { Refused, type Auth, type Mail } from './auth';
 import { OFF_BY_ONE } from './db';
 import { seal, tokenEncryptionKey, unseal } from './tokens';
 
@@ -839,6 +839,8 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
   const linked = 'EXISTS (SELECT 1 FROM org_stores WHERE org_id = ?1 AND store_id = ?2)';
   const [claim, now] = [crypto.randomUUID(), Date.now()];
   const unclaimed = `told_at IS NULL AND (claim IS NULL OR claimed_at < ?4 - ${CLAIM_MS}) AND ${linked}`;
+  let counted: boolean | undefined;
+  let firstTry = false;
   try {
     const [wrote, told, still] = await db.batch(
       [
@@ -854,7 +856,7 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
       ],
       'write',
     );
-    const counted = wrote.rowsAffected > 0 || !still.rows.length;
+    counted = wrote.rowsAffected > 0 || !still.rows.length;
     const items = Number(told.rows[0]?.items ?? 0);
     if (!mail || !items) return counted;
     const asked = still.rows[0]?.asked_at;
@@ -872,13 +874,19 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
     const [to, name] = [people.rows.map((r) => String(r.email)), String(named.rows[0]?.name ?? '')];
     if (!to.length || !name) throw new Error(`Nobody to tell that ${name || store} is synced`);
     const ready = items === 1 ? '1 product is' : `${items} products are`;
+    firstTry = asked === null || asked === undefined;
     await db.execute({ sql: 'UPDATE to_confirm SET asked_at = coalesce(asked_at, ?) WHERE org_id = ? AND store_id = ? AND claim = ?', args: [Date.now(), org, store, claim] });
     await mail(to, `${name} is synced`, `${name} is synced. ${ready} ready to confirm.\n\nOpen ${name} in Consign’s Stores tab to add them.`, `ready/${org}/${store}`);
     await db.execute({ sql: 'UPDATE to_confirm SET told_at = ? WHERE org_id = ? AND store_id = ? AND claim = ?', args: [Date.now(), org, store, claim] });
     return counted;
   } catch (e) {
-    await db.execute({ sql: 'UPDATE to_confirm SET claim = NULL WHERE org_id = ? AND store_id = ? AND claim = ?', args: [org, store, claim] }).catch(() => undefined);
-    throw e;
+    const refused = firstTry && e instanceof Refused;
+    await db
+      .execute({ sql: 'UPDATE to_confirm SET claim = NULL, asked_at = iif(?, NULL, asked_at) WHERE org_id = ? AND store_id = ? AND claim = ?', args: [refused, org, store, claim] })
+      .catch(() => undefined);
+    if (counted === undefined) throw e;
+    console.error('Telling', org, 'that', store, 'is synced failed:', e);
+    return counted;
   }
 }
 

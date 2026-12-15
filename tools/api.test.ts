@@ -2123,6 +2123,55 @@ test('a vendor who opens the checklist while the email is being sent is not emai
   }
 });
 
+test('an email Resend refused is still sent once Resend takes it, even a day later', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let [refuse, delivered] = [true, 0];
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    if (refuse) return Response.json({ name: 'rate_limit_exceeded' }, { status: 429 });
+    delivered++;
+    return Response.json({ id: 'e1' });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    setSystemTime(new Date(Date.now() + 25 * 3_600_000));
+    refuse = false;
+    for (let tries = 0; tries < 2; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(delivered).toBe(1);
+  } finally {
+    setSystemTime();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('the Stores list counts what a vendor has to confirm while its email keeps failing', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  let tries = 0;
+  server.mail = async () => {
+    tries++;
+    throw new Error('Resend down');
+  };
+  try {
+    for (let polls = 0; polls < 3; polls++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect(tries).toBeGreaterThan(1);
+  } finally {
+    restore();
+  }
+});
+
 test('an email claim that neither sent nor let go is tried again once it expires', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);

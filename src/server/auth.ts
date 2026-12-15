@@ -80,6 +80,7 @@ export const makeAuth = (db: Client, { secret, send, fixedCode }: AuthOptions) =
 
 // Resend's REST API with fetch, so the Workers bundle needs no SDK.
 export type Mail = (to: string[], subject: string, text: string, once?: string) => Promise<void>;
+export class Refused extends Error {}
 export const resend = (key: string, from: string): Mail => async (to, subject, text, once) => {
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -89,7 +90,8 @@ export const resend = (key: string, from: string): Mail => async (to, subject, t
   if (res.ok) return;
   const answer: unknown = await res.json().catch(() => null);
   const sentBefore = res.status === 409 && typeof answer === 'object' && answer !== null && 'name' in answer && answer.name === 'invalid_idempotent_request';
-  if (!sentBefore) throw new Error(`Resend answered ${res.status}`);
+  if (sentBefore) return;
+  throw res.status >= 400 && res.status < 500 && res.status !== 409 ? new Refused(`Resend refused it: ${res.status}`) : new Error(`Resend answered ${res.status}`);
 };
 export const codeMail = (mail: Mail) => (email: string, code: string) =>
   mail(
