@@ -537,10 +537,6 @@ function salesWrites(store: string, sales: Sale[]): InStatement[] {
   const lowered = '(SELECT product_id FROM stock_changes WHERE id = ?7)';
   const sells = (product: string) => `EXISTS (SELECT 1 FROM products p JOIN org_stores l ON l.org_id = p.org_id AND l.store_id = ?1 WHERE p.id = ${product})`;
   const once = 'NOT EXISTS (SELECT 1 FROM stock_changes WHERE id = ?3)';
-  const changes = (s: Sale) =>
-    s.of === undefined
-      ? { product: mapped, when: `${sells(mapped)} AND EXISTS (SELECT 1 FROM register_items WHERE store_id = ?1 AND item_id = ?2 AND confirmed_at <= ?6) AND ${once}` }
-      : { product: lowered, when: `${sells(lowered)} AND ${once}` };
   const now = Date.now();
   const count = (product: string) => `coalesce((SELECT count FROM stock WHERE store_id = ?1 AND product_id = ${product}), 0)`;
   const undone = 'coalesce((SELECT sum(c.delta) FROM stock_changes c JOIN sales s ON s.id = c.id WHERE s.of = ?7), 0)';
@@ -551,12 +547,18 @@ function salesWrites(store: string, sales: Sale[]): InStatement[] {
   return sales
     .filter((s) => Number.isInteger(s.qty) && s.qty !== 0)
     .flatMap((s) => {
-      const { product, when } = changes(s);
-      const delta = s.of === undefined ? `max(?4, -${count(product)})` : `max(0, min(${share(s)}, -(SELECT delta FROM stock_changes WHERE id = ?7) - ${undone}, ?5 - ${count(product)}))`;
-      const recorded = s.of === undefined ? mapped : `coalesce(${sold}, ${mapped})`;
+      const { product, when, delta, recorded } =
+        s.of === undefined
+          ? { product: mapped, when: `${sells(mapped)} AND EXISTS (SELECT 1 FROM register_items WHERE store_id = ?1 AND item_id = ?2 AND confirmed_at <= ?6)`, delta: `max(?4, -${count(mapped)})`, recorded: mapped }
+          : {
+              product: lowered,
+              when: sells(lowered),
+              delta: `max(0, min(${share(s)}, -(SELECT delta FROM stock_changes WHERE id = ?7) - ${undone}, ?5 - ${count(lowered)}))`,
+              recorded: `coalesce(${sold}, ${mapped})`,
+            };
       const args = [store, s.itemId, s.id, -s.qty, MAX_COUNT, s.at, s.of ?? ''];
       return [
-        { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ${delta}, ${now} WHERE ${when}`, args },
+        { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ${delta}, ${now} WHERE ${when} AND ${once}`, args },
         { sql: `INSERT INTO stock SELECT ?1, product_id, max(0, delta) FROM stock_changes WHERE id = ?3 AND changes() > 0 ON CONFLICT DO UPDATE SET count = count + (SELECT delta FROM stock_changes WHERE id = ?3)`, args: [store, '', s.id] },
         { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, '') WHERE ${sells(recorded)}`, args: [...args, s.cents] },
       ];
@@ -637,10 +639,6 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
   const shelvedAt = await squareReturnLocations(token, order, returned.map((r) => r.itemId).filter(isText));
   const unshelved = returned.some((r) => isText(r.itemId) && !shelvedAt.has(r.itemId));
   if (unshelved && records(order.refunds).length && Date.now() - (time(order.closed_at) || time(order.updated_at) || time(order.created_at)) < 3_600_000) throw new Error('Square hasn’t recorded where the return was shelved yet');
-  const returnStore = (r: Sale) => {
-    const location = shelvedAt.get(r.itemId);
-    return location === undefined ? store : stores.get(location);
-  };
   const sales = new Map(
     records(order.line_items)
       .filter((l) => isText(l.catalog_object_id) && isText(l.uid))
@@ -660,7 +658,8 @@ async function recordSquareOrder(db: Client, token: string, merchant: string, or
     });
   await applyOrder(db, `sq:${orderId}`, time(order.updated_at), async () => [
     ...returned.flatMap((r) => {
-      const at = returnStore(r);
+      const location = shelvedAt.get(r.itemId);
+      const at = location === undefined ? store : stores.get(location);
       return at === undefined ? [] : salesWrites(at, [r]);
     }),
     ...salesWrites(store, [...sales.values()]),
@@ -709,8 +708,9 @@ async function cloverWebhook(req: Request, db: Client): Promise<Response> {
   try {
     for (const [merchant, updates] of merchants) {
       const orderIds = [...new Set(records(updates).map((u) => String(u.objectId)).filter((o) => o.startsWith('O:')).map((o) => o.slice(2)))].filter(isKey);
+      if (!isKey(merchant) || !orderIds.length) continue;
       const store = (await db.execute({ sql: "SELECT id FROM stores WHERE register = 'clover' AND register_merchant_id = ?", args: [merchant] })).rows[0];
-      if (!isKey(merchant) || !orderIds.length || !store) continue;
+      if (!store) continue;
       const token = await cloverToken(db, merchant);
       if (token === undefined) continue;
       for (const orderId of orderIds) await reconcileCloverOrder(db, token, merchant, String(store.id), orderId);
