@@ -2022,6 +2022,33 @@ test('a ready email already claimed is not sent once the store’s Clover mercha
   }
 });
 
+test('a ready email already claimed is not sent once the vendor opens the checklist', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const batch = db.batch.bind(db);
+  let [reached, release] = [() => {}, () => {}];
+  const looking = new Promise<void>((done) => (reached = done));
+  const held = new Promise<void>((done) => (release = done));
+  db.batch = async (stmts, mode) => {
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      reached();
+      await held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    await toConfirm(farm);
+    await looking;
+    expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('ready');
+    release();
+    await settled();
+    expect(emails).toEqual([]);
+  } finally {
+    db.batch = batch;
+    restore();
+  }
+});
+
 test('a lost database answer before the email goes out leaves it to be sent, even a day later', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);

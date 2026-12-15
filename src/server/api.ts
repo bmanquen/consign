@@ -880,7 +880,7 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
     const ready = items === 1 ? '1 product is' : `${items} products are`;
     firstTry = asked === null || asked === undefined;
     const due = await db.execute({
-      sql: `UPDATE to_confirm SET asked_at = coalesce(asked_at, ?4) WHERE org_id = ?1 AND store_id = ?2 AND claim = ?3 AND items > 0 AND ${linked}`,
+      sql: `UPDATE to_confirm SET asked_at = coalesce(asked_at, ?4) WHERE org_id = ?1 AND store_id = ?2 AND claim = ?3 AND items > 0 AND told_at IS NULL AND ${linked}`,
       args: [org, store, claim, Date.now()],
     });
     if (!due.rowsAffected) throw new Error(`${name} changed before its ready email went out`);
