@@ -45,6 +45,7 @@ shape Item
   out: number
   low: number
   status: string
+  toConfirm: number
 
 shape Names
   // Which code read this list, and whether the server refused it.
@@ -189,8 +190,8 @@ fn requestHint(s: string): string = s == "link_sent" ? "Waiting for the owner to
 fn tabLabel(t: string): string = t == "stock" ? "Stock" : t == "products" ? "Products" : t == "account" ? "Account" : "Stores"
 fn tabSymbol(t: string): string = t == "stock" ? "symbol:package" : t == "products" ? "symbol:list" : t == "account" ? "symbol:person" : "symbol:icon.storefront"
 fn statusTone(s: string): string = s == "declined" ? "out" : s == "requested" or s == "link_sent" ? "low" : "ok"
-fn storeLabel(s: string): string = s == "synced" ? "Synced" : s == "pending" ? "Sync pending" : "Unsynced"
-fn storeTone(s: string): string = s == "synced" ? "ok" : s == "pending" ? "low" : "idle"
+fn storeLabel(s: Item): string = s.toConfirm > 0 ? `${s.toConfirm} to confirm` : s.status == "synced" ? "Synced" : s.status == "pending" ? "Sync pending" : "Unsynced"
+fn storeTone(s: Item): string = s.toConfirm > 0 or s.status == "pending" ? "low" : s.status == "synced" ? "ok" : "idle"
 fn lastStatus(qs: StoreRequest[], store: string): string = match first(qs.filter(q => q.storeId == store)) { case some(q) => q.status, case none => "" }
 fn lastReason(qs: StoreRequest[], store: string): string = match first(qs.filter(q => q.storeId == store)) { case some(q) => q.reason, case none => "" }
 fn chosen(cs: Choice[], key: string, fallback: string): string = match first(cs.filter(c => c.key == key)) { case some(c) => c.value, case none => fallback }
@@ -380,6 +381,7 @@ component App
   derive waitingRequests = queue.filter(q => isOpen(q.status))
   derive doneRequests = queue.filter(q => not isOpen(q.status))
   derive stackedTabs = host.web and media.width < 560
+  derive storesToConfirm = stores.items.filter(s => s.toConfirm > 0).length
   derive askReady = askStore.trim().length >= 2
   derive requestFailed = not pending(requested) and replyError(requested) != ""
   derive requestNote = requestFailed ? replyError(requested) : askCanSend ? "The store shows up now, so you can count it by hand while you wait." : "Add the owner’s name and an email or phone number."
@@ -973,7 +975,7 @@ component App
                           if not host.web
                             text st.name font="-exact-headline" overflow-wrap="break-word" testId="store-name"
                           column testId="store-status"
-                            Level(label=storeLabel(st.status), tone=storeTone(st.status))
+                            Level(label=storeLabel(st), tone=storeTone(st))
                           if st.status == "pending"
                             text (requestHint(lastStatus(myRequests, st.id)) == "" ? "We’ll contact the owner" : requestHint(lastStatus(myRequests, st.id))) font="-exact-footnote" color="-exact-secondary-label" testId="store-hint"
                         if st.status == "synced"
@@ -1175,10 +1177,10 @@ component App
                         section
                           for it in (t.name == "products" ? products.items : stores.items) key=it.id
                             if t.name == "stores"
-                              button press=openStore(it.id) delete=askRemove("stores", it.id, it.name) testId=`stores-${it.id}` aria-label=`${it.name}, ${storeLabel(it.status)}`
+                              button press=openStore(it.id) delete=askRemove("stores", it.id, it.name) testId=`stores-${it.id}` aria-label=`${it.name}, ${storeLabel(it)}`
                                 text it.name flex=1 min-width=0 overflow-wrap="break-word" testId=`open-store-${it.name}`
                                 if it.status != "unsynced"
-                                  Level(label=storeLabel(it.status), tone=storeTone(it.status))
+                                  Level(label=storeLabel(it), tone=storeTone(it))
                                 image "symbol:forward-chevron" disclosure="always" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
                             else if host.web
                               row gap=12 testId=`products-${it.id}`
@@ -1201,16 +1203,23 @@ component App
         for t in nav.tabs key=t.name
           if host.web
             button role="tab" aria-controls=`panel-${t.name}` aria-selected=(nav.tab == t.name) press=tab(t.name) testId=`tab-${t.name}`
+              aria-label=(t.name == "stores" and storesToConfirm > 0 ? `${tabLabel(t.name)}, ${storesToConfirm} with products to confirm` : tabLabel(t.name))
               appearance="none" -exact-hover-effect="highlight" class=Press display="flex" flex-direction=(stackedTabs ? "column" : "row") flex=(stackedTabs ? "1 1 0px" : "1 1 5rem") min-width=(stackedTabs ? 0 : "auto") overflow=(stackedTabs ? "hidden" : "visible") justify-content="center" align-items="center"
               gap=(stackedTabs ? "2px" : "6px") padding=(stackedTabs ? "6px 4px" : "8px 12px") border="none" border-radius="8px"
               background-color=(nav.tab == t.name ? "surface.chip" : "transparent") color=(nav.tab == t.name ? "brand" : "ink.nav-dim")
               image tabSymbol(t.name) aria-hidden=true
               text tabLabel(t.name) font-size=(stackedTabs ? "0.75rem" : "0.9375rem") font-weight=600
+              if t.name == "stores" and storesToConfirm > 0
+                row background-color="brand" border-radius="999px" padding="0px 6px" min-width="1.25rem" box-sizing="border-box" justify-content="center" testId="stores-badge"
+                  text `${storesToConfirm}` color="ink.on-brand" font-size="0.75rem" font-weight=700 font-variant-numeric="tabular-nums"
           else
             // A symbol over a label: a tab bar item.
             button role="tab" aria-controls=`panel-${t.name}` aria-selected=(nav.tab == t.name) press=tab(t.name) testId=`tab-${t.name}`
               image tabSymbol(t.name)
               text tabLabel(t.name)
+              if t.name == "stores" and storesToConfirm > 0
+                row background-color="-exact-system-red" border-radius=12 testId="stores-badge"
+                  text `${storesToConfirm}` font-variant-numeric="tabular-nums"
       if not signedIn or upgrading
         // A root overlay over the hidden tabs (after them, positioned): iOS draws the tabs' native
         // container over anything beside the routes, so a sign-in in the flow would be covered.

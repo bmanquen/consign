@@ -79,16 +79,18 @@ export const makeAuth = (db: Client, { secret, send, fixedCode }: AuthOptions) =
   });
 
 // Resend's REST API with fetch, so the Workers bundle needs no SDK.
-export const resend = (key: string, from: string) => async (to: string, code: string) => {
+export type Mail = (to: string[], subject: string, text: string) => Promise<void>;
+export const resend = (key: string, from: string): Mail => async (to, subject, text) => {
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      from,
-      to,
-      subject: `${code} is your Consign code`,
-      text: `Your code to set your Consign password is ${code}. It works once, for 10 minutes.\n\nIf you didn’t ask for it, ignore this email: your password stays as it is.`,
-    }),
+    body: JSON.stringify({ from, to, subject, text }),
   });
   if (!res.ok) throw new Error(`Resend answered ${res.status}`);
 };
+export const codeMail = (mail: Mail) => (email: string, code: string) =>
+  mail(
+    [email],
+    `${code} is your Consign code`,
+    `Your code to set your Consign password is ${code}. It works once, for 10 minutes.\n\nIf you didn’t ask for it, ignore this email: your password stays as it is.`,
+  );

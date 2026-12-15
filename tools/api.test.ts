@@ -15,15 +15,22 @@ let db: ReturnType<typeof createClient>;
 let server: Server;
 // Codes sent by email, by address; every code is the last one sent there.
 let mail: Record<string, string>;
+let emails: { to: string[]; subject: string; text: string }[];
+let later: Promise<void>[];
+const settled = () => Promise.all(later.splice(0));
 let adminToken: string;
 const serverOn = (d: typeof db): Server => ({
   auth: makeAuth(d, { secret: 'test-secret-test-secret-test-secret', send: async (email, code) => void (mail[email] = code) }),
   teamCode: 'team',
   adminEmail: 'admin@example.com',
+  mail: async (to, subject, text) => void emails.push({ to, subject, text }),
+  later: (task) => void later.push(task()),
 });
 beforeEach(async () => {
   db = createClient({ url: ':memory:' });
   mail = {};
+  emails = [];
+  later = [];
   adminToken = '';
   server = serverOn(db);
   await db.batch(SCHEMA, 'write');
@@ -69,7 +76,7 @@ test('a store counts its products out (0) and low (1 to 3)', async () => {
   await call('POST', '/set', { storeId: 1, productId: 3, count: 4 });
   // A has no stock row (0, out), B is 3 (low), C is 4 (neither), D is set to 0 (out).
   await call('POST', '/set', { storeId: 1, productId: 4, count: 0 });
-  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 1, status: 'unsynced' }]);
+  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 1, status: 'unsynced', toConfirm: 0 }]);
 });
 
 test('+/− never goes below 0, and adds up when two people tap at once', async () => {
@@ -183,8 +190,8 @@ test('a deleted number is never reused, so a late tap for it never lands on anot
   ]);
   // Old builds' store totals count only the products they see: Decaf and Chai, not a phone-added Mocha.
   await json('POST', '/changes', { changes: [{ id: 'u-1', kind: 'add', list: 'products', name: 'Mocha' }] });
-  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 0, status: 'unsynced' }]);
-  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Downtown', out: 3, low: 0, status: 'unsynced' }]);
+  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 0, status: 'unsynced', toConfirm: 0 }]);
+  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Downtown', out: 3, low: 0, status: 'unsynced', toConfirm: 0 }]);
 });
 
 test('a database from before text IDs keeps its rows, numbered as before', async () => {
@@ -208,8 +215,8 @@ test('a database from before text IDs keeps its rows, numbered as before', async
   expect(await json('GET', '/stores/2/stock')).toEqual([{ id: 1, name: 'Decaf', count: 4 }]);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 1, delta: 1, changeId: 'c1' })).status).toBe(200);
   expect(await json('GET', '/stores?ids=text')).toEqual([
-    { id: '2', name: 'Airport', out: 0, low: 0, status: 'unsynced' },
-    { id: '1', name: 'Downtown', out: 1, low: 0, status: 'unsynced' },
+    { id: '2', name: 'Airport', out: 0, low: 0, status: 'unsynced', toConfirm: 0 },
+    { id: '1', name: 'Downtown', out: 1, low: 0, status: 'unsynced', toConfirm: 0 },
   ]);
   expect((await db.execute("SELECT typeof(store_id) AS t, count FROM stock")).rows.map((r) => [r.t, r.count])).toEqual([['text', 5]]);
   expect((await addStore('Uptown')).status).toBe(201);
@@ -827,8 +834,8 @@ test('a vendor sees and changes only its own products, and the old team code is 
   expect(await farmJson('GET', '/products?ids=text')).toEqual([{ id: 'f1', name: 'Decaf', out: 0, low: 0 }]);
   await call('POST', '/changes', { changes: [{ id: 'f2', kind: 'adjust', storeId: '1', productId: 'f1', delta: 2 }] }, farm);
   // The shared store counts only the signed-in vendor's products: Off By One's Decaf is out, the farm's is low.
-  expect(await farmJson('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 0, low: 1, status: 'unsynced' }]);
-  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced' }]);
+  expect(await farmJson('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 0, low: 1, status: 'unsynced', toConfirm: 0 }]);
+  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced', toConfirm: 0 }]);
   expect(await farmJson('GET', '/stores/1/stock?ids=text')).toEqual([{ id: 'f1', name: 'Decaf', count: 2 }]);
   // Every write to Off By One's product is refused as if it were gone, and changes nothing.
   expect((await call('POST', '/set', { storeId: 1, productId: 1, count: 9 }, farm)).status).toBe(409);
@@ -873,7 +880,7 @@ test('a vendor reaches only its own stores; adding or deleting one changes only 
   const ids = async (code?: string) => (await json('GET', '/stores?ids=text', undefined, code)).map((s: { id: string }) => s.id);
   await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
   await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Eggs' }] }, farm);
-  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced' }]);
+  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced', toConfirm: 0 }]);
   expect((await call('GET', '/stores/2/stock', undefined, farm)).status).toBe(409);
   expect((await call('POST', '/set', { storeId: 2, productId: 'f1', count: 3 }, farm)).status).toBe(409);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 'f1', delta: 3 }, farm)).status).toBe(409);
@@ -1274,7 +1281,7 @@ test('a business signs up with an emailed code and syncs stores straight away', 
   expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false });
   expect((await call('POST', '/requests', { store: 'Green Co-op' }, jo)).status).toBe(201);
   expect((await json('POST', '/changes', { changes: [{ id: 'p1', kind: 'add', list: 'products', name: 'Eggs' }, { id: 'c1', kind: 'adjust', storeId: green, productId: 'p1', delta: 4 }] }, jo)).results).toEqual([{ id: 'p1', ok: true }, { id: 'c1', ok: true }]);
-  expect(await json('GET', '/stores?ids=text', undefined, jo)).toEqual([{ id: green, name: 'Green Co-op', out: 0, low: 0, status: 'synced' }]);
+  expect(await json('GET', '/stores?ids=text', undefined, jo)).toEqual([{ id: green, name: 'Green Co-op', out: 0, low: 0, status: 'synced', toConfirm: 0 }]);
   expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, jo)).status).toBe(201);
   const token = await admin();
   expect((await json('GET', '/orgs', undefined, token)).orgs.find((o: { name: string }) => o.name === 'Sheets Farm')).toMatchObject({ people: [{ email: 'jo@farm.example', role: 'owner' }] });
@@ -1523,6 +1530,101 @@ test('an unsynced store has nothing to match', async () => {
   await addStore('Corner');
   await db.execute("INSERT INTO org_stores VALUES ('Sunrise Farm', '1')");
   expect(await json('GET', '/stores/1/matches', undefined, farm)).toEqual({ state: 'unsynced', items: [], asked: null, counts: [] });
+});
+
+const toConfirm = async (code: string) => (await json('GET', '/stores?ids=text', undefined, code)).map((s: { name: string; toConfirm: number }) => [s.name, s.toConfirm]);
+
+test('the owner approving a store emails each vendor found there once, and the Stores list counts what it has to confirm', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  await addVendor('Hilltop', 'hill@example.com');
+  await db.execute("UPDATE member SET organizationId = 'Sunrise Farm' WHERE userId = 'hill@example.com'");
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  const links = await connectLinks();
+  await db.execute("INSERT INTO org_stores VALUES ('Sunrise Farm', '1'), ('Sunrise Bakery', '1')");
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const approve = async () => {
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    return get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '');
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'C1', name: 'Sunrise Farm' }] });
+    if (u.pathname.endsWith('/items'))
+      return Response.json({ elements: ['Eggs', 'Honey'].map((name, n) => ({ id: `I${n}`, name, categories: { elements: [{ id: 'C1' }] } })) });
+    return Response.json({});
+  });
+  try {
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    expect((await approve()).status).toBe(200);
+    await settled();
+    expect(emails).toEqual([
+      { to: ['farm@example.com', 'hill@example.com'], subject: 'Co-op is synced', text: 'Co-op is synced. 2 products are ready to confirm.\n\nOpen Co-op in Consign’s Stores tab to add them.' },
+    ]);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    expect((await approve()).status).toBe(200);
+    await settled();
+    expect(emails.length).toBe(1);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I0', productId: '', count: 5 }] }, farm)).status).toBe(200);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a business whose name the admin checks hears once about each synced store with products waiting', async () => {
+  expect((await call('POST', '/signup/code', { email: 'new@example.com', business: 'Sunrise Farm' }, '')).status).toBe(200);
+  expect((await call('POST', '/signup', { email: 'new@example.com', business: 'Sunrise Farm', otp: mail['new@example.com'], password: PASSWORD }, '')).status).toBe(200);
+  const token = await signIn('new@example.com');
+  const org = String((await db.execute("SELECT id FROM organization WHERE name = 'Sunrise Farm'")).rows[0].id);
+  const restore = await cloverStore([org], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  try {
+    expect(await toConfirm(token)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(token)).toEqual([['Co-op', 0]]);
+    const [check] = await json('GET', '/names', undefined, await admin());
+    expect((await call('POST', `/names/${encodeURIComponent(check.id)}`, { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    expect(emails.map((e) => [e.to, e.text.split('\n')[0]])).toEqual([[['new@example.com'], 'Co-op is synced. 1 product is ready to confirm.']]);
+    expect(await toConfirm(token)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a vendor at a synced store is counted from its Stores list once, again after leaving and rejoining, and seeing the checklist sends no email', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  const items = [
+    { id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'Bread', categories: ['Sunrise Bakery'] },
+  ];
+  const restore = await cloverStore(['Sunrise Farm', 'Sunrise Bakery'], items);
+  try {
+    expect(await matchIds(bakery)).toEqual(['I2']);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    expect(later.length).toBe(1);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    await toConfirm(farm);
+    await toConfirm(bakery);
+    expect(later.length).toBe(0);
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+    expect((await call('DELETE', '/stores/1', undefined, bakery)).status).toBe(200);
+    items.push({ id: 'I3', name: 'Rolls', categories: ['Sunrise Bakery'] });
+    expect((await call('POST', '/stores', { name: 'Co-op' }, bakery)).status).toBe(201);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+    expect(emails.length).toBe(1);
+  } finally {
+    restore();
+  }
 });
 
 test('an item another vendor already confirmed leaves every other vendor’s list', async () => {

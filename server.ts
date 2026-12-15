@@ -3,8 +3,8 @@
 // It talks to Turso (TURSO_DATABASE_URL, TURSO_AUTH_TOKEN). `test` and `verify` set DB to a scratch
 // file instead, so tests never touch Turso.
 import { createClient } from '@libsql/client';
-import { handle } from './src/server/api.ts';
-import { makeAuth, resend } from './src/server/auth.ts';
+import { handle, type Server } from './src/server/api.ts';
+import { codeMail, makeAuth, resend, type Mail } from './src/server/auth.ts';
 import { OFF_BY_ONE, migrate, migrateAccounts } from './src/server/db.ts';
 import { seal, sealTokens } from './src/server/tokens.ts';
 
@@ -20,15 +20,22 @@ const db = test
 // Tests: the old team code is `test-code`, admin@example.com is Off By One's owner with the password
 // `test-password`, and every emailed code is 123456. Local dev: codes go by email with RESEND_API_KEY,
 // else to this console.
+const mail: Mail = process.env.RESEND_API_KEY && !test
+  ? resend(process.env.RESEND_API_KEY, process.env.EMAIL_FROM ?? '')
+  : async (to, subject, text) => console.log(`server.ts: email to ${to.join(', ')}: ${subject}\n${text}`);
 const auth = makeAuth(db, {
   secret: test ? 'test-secret-test-secret-test-secret' : (process.env.BETTER_AUTH_SECRET ?? ''),
-  send: process.env.RESEND_API_KEY && !test
-    ? resend(process.env.RESEND_API_KEY, process.env.EMAIL_FROM ?? '')
-    : async (email, code) => console.log(`server.ts: sign-in code for ${email}: ${code}`),
+  send: codeMail(mail),
   fixedCode: test ? () => '123456' : undefined,
 });
 if (!test && !process.env.BETTER_AUTH_SECRET) throw new Error('Set BETTER_AUTH_SECRET before starting server.ts');
-const server = { auth, teamCode: test ? 'test-code' : process.env.TEAM_CODE, adminEmail: test ? 'admin@example.com' : process.env.ADMIN_EMAIL };
+const server: Server = {
+  auth,
+  teamCode: test ? 'test-code' : process.env.TEAM_CODE,
+  adminEmail: test ? 'admin@example.com' : process.env.ADMIN_EMAIL,
+  mail,
+  later: (task) => void task(),
+};
 
 if (test) Object.assign(process.env, { TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), CLOVER_APP_ID: 'test', CLOVER_APP_SECRET: 'test', CLOVER_ENV: '' });
 await migrate(db);
