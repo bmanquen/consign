@@ -2049,6 +2049,46 @@ test('a ready email already claimed is not sent once the vendor opens the checkl
   }
 });
 
+test('a checklist whose count lost to a newer one and then could not read the catalog does not count as telling the vendor', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let down = false;
+  globalThis.fetch = asFetch(async (url, init) => (down ? Promise.reject(new Error('Clover down')) : catalog(url, init)));
+  const { gates, restore: unhold } = holdCountWrites('farm', 1);
+  const batch = db.batch.bind(db);
+  let [reached, release] = [() => {}, () => {}];
+  const looking = new Promise<void>((done) => (reached = done));
+  const held = new Promise<void>((done) => (release = done));
+  db.batch = async (stmts, mode) => {
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      reached();
+      await held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    const checklist = json('GET', '/stores/1/matches', undefined, farm);
+    await gates[0].counting;
+    await toConfirm(farm);
+    await looking;
+    down = true;
+    gates[0].release();
+    expect((await checklist).state).toBe('unreadable');
+    down = false;
+    release();
+    await settled();
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    db.batch = batch;
+    unhold();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
 test('a lost database answer before the email goes out leaves it to be sent, even a day later', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);

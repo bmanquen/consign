@@ -846,23 +846,26 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
   let counted: boolean | undefined;
   let [firstTry, mailed] = [false, false];
   try {
-    const [wrote, told, still] = await db.batch(
+    const [wrote, still, told] = await db.batch(
       [
         {
           sql: `INSERT INTO to_confirm (org_id, store_id, items, version) SELECT ?1, ?2, ${open}, ?4 + 1 WHERE ${linked}
                 ON CONFLICT DO UPDATE SET items = excluded.items, version = excluded.version WHERE to_confirm.version = ?4`,
           args: [org, store, ids, seen],
         },
-        mail
-          ? { sql: `UPDATE to_confirm SET claim = ?3, claimed_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND ${unclaimed} RETURNING items`, args: [org, store, claim, now] }
-          : { sql: `UPDATE to_confirm SET told_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND told_at IS NULL AND ${linked} RETURNING items`, args: [org, store, claim, now] },
         { sql: `SELECT asked_at FROM to_confirm WHERE org_id = ?1 AND store_id = ?2 AND ${linked}`, args: [org, store] },
+        ...(mail ? [{ sql: `UPDATE to_confirm SET claim = ?3, claimed_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND ${unclaimed} RETURNING items`, args: [org, store, claim, now] }] : []),
       ],
       'write',
     );
     counted = wrote.rowsAffected > 0 || !still.rows.length;
-    const items = Number(told.rows[0]?.items ?? 0);
-    if (!mail || !items) return counted;
+    if (!mail) {
+      if (wrote.rowsAffected)
+        await db.execute({ sql: `UPDATE to_confirm SET told_at = ?3 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND told_at IS NULL AND ${linked}`, args: [org, store, now] });
+      return counted;
+    }
+    const items = Number(told?.rows[0]?.items ?? 0);
+    if (!items) return counted;
     const asked = still.rows[0]?.asked_at;
     if (asked !== null && asked !== undefined && Number(asked) < now - RESEND_KEEPS_MS) {
       await db.execute({ sql: 'UPDATE to_confirm SET told_at = ? WHERE org_id = ? AND store_id = ? AND claim = ?', args: [now, org, store, claim] });
