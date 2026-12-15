@@ -827,11 +827,17 @@ const countVersion = async (db: Client, org: string, store: string) =>
     ).rows[0]?.version ?? 0,
   );
 
+const CLAIM_MS = 600_000;
+const toRecount = (cutoff: number) =>
+  `NOT EXISTS (SELECT 1 FROM to_confirm c WHERE c.org_id = l.org_id AND c.store_id = l.store_id AND c.items IS NOT NULL
+     AND NOT (c.items > 0 AND c.told_at IS NULL AND (c.claim IS NULL OR c.claimed_at < ${cutoff})))`;
+
 async function countToConfirm(db: Client, org: string, store: string, m: Matched, seen: number, mail?: Mail) {
   const ids = JSON.stringify(m.state === 'ready' ? m.items.map((i) => i.id) : []);
   const open = '(SELECT count(*) FROM json_each(?3) j WHERE NOT EXISTS (SELECT 1 FROM register_items r WHERE r.store_id = ?2 AND r.item_id = j.value))';
   const linked = 'EXISTS (SELECT 1 FROM org_stores WHERE org_id = ?1 AND store_id = ?2)';
-  const claim = crypto.randomUUID();
+  const [claim, now] = [crypto.randomUUID(), Date.now()];
+  const unclaimed = `told_at IS NULL AND (claim IS NULL OR claimed_at < ?4 - ${CLAIM_MS}) AND ${linked}`;
   try {
     const [, told] = await db.batch(
       [
@@ -840,7 +846,9 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
                 ON CONFLICT DO UPDATE SET items = excluded.items, version = excluded.version WHERE to_confirm.version = ?4`,
           args: [org, store, ids, seen],
         },
-        { sql: `UPDATE to_confirm SET told = ?3 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND told IS NULL AND ${linked} RETURNING items`, args: [org, store, claim] },
+        mail
+          ? { sql: `UPDATE to_confirm SET claim = ?3, claimed_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND ${unclaimed} RETURNING items`, args: [org, store, claim, now] }
+          : { sql: `UPDATE to_confirm SET told_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND ${unclaimed} RETURNING items`, args: [org, store, claim, now] },
       ],
       'write',
     );
@@ -856,9 +864,10 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
     const [to, name] = [people.rows.map((r) => String(r.email)), String(named.rows[0]?.name ?? '')];
     if (!to.length || !name) throw new Error(`Nobody to tell that ${name || store} is synced`);
     const ready = items === 1 ? '1 product is' : `${items} products are`;
-    await mail(to, `${name} is synced`, `${name} is synced. ${ready} ready to confirm.\n\nOpen ${name} in Consign’s Stores tab to add them.`);
+    await mail(to, `${name} is synced`, `${name} is synced. ${ready} ready to confirm.\n\nOpen ${name} in Consign’s Stores tab to add them.`, `ready/${org}/${store}`);
+    await db.execute({ sql: 'UPDATE to_confirm SET told_at = ? WHERE org_id = ? AND store_id = ? AND claim = ?', args: [Date.now(), org, store, claim] });
   } catch (e) {
-    await db.execute({ sql: 'UPDATE to_confirm SET told = NULL WHERE org_id = ? AND store_id = ? AND told = ?', args: [org, store, claim] });
+    await db.execute({ sql: 'UPDATE to_confirm SET claim = NULL WHERE org_id = ? AND store_id = ? AND claim = ?', args: [org, store, claim] }).catch(() => undefined);
     throw e;
   }
 }
@@ -1365,10 +1374,9 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     }
     case 'GET :list': {
       const rows = await names(db, list === 'stores' ? 'stores' : 'products', old, org);
-      if (rows.some((r) => r.toConfirm === null))
+      if (list === 'stores' && rows.some((r) => r.toConfirm !== 0))
         announce(db, server, {
-          sql: `SELECT l.org_id, l.store_id FROM org_stores l JOIN stores s ON s.id = l.store_id
-                WHERE l.org_id = ? AND s.register IS NOT NULL AND NOT EXISTS (SELECT 1 FROM to_confirm c WHERE c.org_id = l.org_id AND c.store_id = l.store_id AND c.items IS NOT NULL)`,
+          sql: `SELECT l.org_id, l.store_id FROM org_stores l JOIN stores s ON s.id = l.store_id WHERE l.org_id = ?1 AND s.register IS NOT NULL AND ${toRecount(Date.now() - CLAIM_MS)}`,
           args: [org],
         });
       return send(rows.map((r) => (r.toConfirm === null ? { ...r, toConfirm: 0 } : r)));

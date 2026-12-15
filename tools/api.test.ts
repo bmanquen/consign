@@ -4,7 +4,7 @@ import { createClient } from '@libsql/client';
 import { createHmac } from 'node:crypto';
 import { beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { handle, type Server } from '../src/server/api.ts';
-import { makeAuth } from '../src/server/auth.ts';
+import { makeAuth, resend } from '../src/server/auth.ts';
 import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
 import { seal, sealTokens, unseal } from '../src/server/tokens.ts';
 
@@ -1623,12 +1623,19 @@ test('a vendor at a synced store is counted from its Stores list once, again aft
     expect(await matchIds(bakery)).toEqual(['I2']);
     expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
     expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
-    expect(later.length).toBe(1);
     await settled();
     expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    const working = globalThis.fetch;
+    let catalogReads = 0;
+    globalThis.fetch = asFetch(async (url, init) => {
+      if (url.includes('/items')) catalogReads++;
+      return working(url, init);
+    });
     await toConfirm(farm);
     await toConfirm(bakery);
-    expect(later.length).toBe(0);
+    await settled();
+    globalThis.fetch = working;
+    expect(catalogReads).toBe(0);
     expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
     expect((await call('DELETE', '/stores/1', undefined, bakery)).status).toBe(200);
     items.push({ id: 'I3', name: 'Rolls', categories: ['Sunrise Bakery'] });
@@ -1986,11 +1993,83 @@ test('a lost answer while finding the stores to count still ends with the vendor
 test('a lost answer while claiming the email still ends with the vendor told', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
-  const claimed = loseAnswerOnce('batch', (sql) => /SET told(_at)? = \?3/.test(sql));
+  const claimed = loseAnswerOnce('batch', (sql) => /SET (claim|told(_at)?) = \?3/.test(sql));
   try {
     await toldInTheEnd(farm);
   } finally {
     claimed();
+    restore();
+  }
+});
+
+test('an email Resend took but whose answer was lost is not sent again', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  const kept = new Map<string, string>();
+  let delivered = 0;
+  let lose = true;
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    const key = new Headers(init?.headers).get('idempotency-key') ?? '';
+    const body = String(init?.body);
+    const before = kept.get(key);
+    if (before !== undefined) return before === body ? Response.json({ id: 'e1' }) : Response.json({ name: 'invalid_idempotent_request' }, { status: 409 });
+    kept.set(key, body);
+    delivered++;
+    if (lose) {
+      lose = false;
+      throw new Error('answer lost');
+    }
+    return Response.json({ id: 'e1' });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    for (let tries = 0; tries < 3; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(delivered).toBe(1);
+    expect([...kept.keys()]).toEqual(['ready/farm/1']);
+    expect((await db.execute("SELECT told_at IS NOT NULL AS told FROM to_confirm WHERE org_id = 'farm'")).rows[0].told).toBe(1);
+  } finally {
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('an email claim that neither sent nor let go is tried again once it expires', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const [execute, batch] = [db.execute.bind(db), db.batch.bind(db)];
+  let [lookup, letGo] = [true, true];
+  db.batch = async (stmts, mode) => {
+    if (lookup && stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      lookup = false;
+      throw new Error('database down');
+    }
+    return batch(stmts, mode);
+  };
+  db.execute = async (stmt) => {
+    if (letGo && /SET (claim|told(_at)?) = NULL/.test(sqlOf(stmt))) {
+      letGo = false;
+      throw new Error('database down');
+    }
+    return execute(stmt);
+  };
+  try {
+    for (let tries = 0; tries < 3; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(emails.length).toBe(0);
+    setSystemTime(new Date(Date.now() + 11 * 60_000));
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    setSystemTime();
+    Object.assign(db, { execute, batch });
     restore();
   }
 });
