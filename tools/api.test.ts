@@ -1677,22 +1677,30 @@ test('the count retries a catalog read that failed, and stays right through conf
   }
 });
 
-const holdCountWrite = (org: string) => {
+const holdCountWrites = (org: string, n = 1) => {
   const batch = db.batch.bind(db);
-  let release = () => {};
-  const held = new Promise<void>((done) => (release = done));
-  let reached = () => {};
-  const counting = new Promise<void>((done) => (reached = done));
-  let waiting = true;
+  const gates = Array.from({ length: n }, () => {
+    let release = () => {};
+    let reached = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    const counting = new Promise<void>((done) => (reached = done));
+    return { held, counting, release, reached };
+  });
+  let next = 0;
   db.batch = async (stmts, mode) => {
-    if (waiting && stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('INSERT INTO to_confirm') && Array.isArray(t.args) && t.args[0] === org)) {
-      waiting = false;
-      reached();
-      await held;
+    const gate = gates[next];
+    if (gate && stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('INSERT INTO to_confirm') && Array.isArray(t.args) && t.args[0] === org)) {
+      next++;
+      gate.reached();
+      await gate.held;
     }
     return batch(stmts, mode);
   };
-  return { counting, release, restore: () => (db.batch = batch) };
+  return { gates, restore: () => (db.batch = batch) };
+};
+const holdCountWrite = (org: string) => {
+  const { gates, restore } = holdCountWrites(org);
+  return { counting: gates[0].counting, release: gates[0].release, restore };
 };
 
 test('a checklist read that overlaps a confirm never saves the item as still to confirm', async () => {
@@ -1738,6 +1746,73 @@ test('a recount that started before another vendor freed an item, or before a na
     const box = String((await db.execute("SELECT id FROM products WHERE name = 'Gift Box'")).rows[0].id);
     expect((await call('DELETE', `/products/${box}`, undefined, farm)).status).toBe(200);
     freeing.release();
+    await before;
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a checking result saved after the name is approved is redone', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('bakery', 0)");
+  const restore = await cloverStore(['farm', 'bakery'], [{ id: 'I1', name: 'Gift Box', categories: ['farm', 'bakery'] }]);
+  try {
+    const { gates, restore: unhold } = holdCountWrites('bakery', 2);
+    const stale = call('GET', '/stores/1/matches', undefined, bakery);
+    await gates[0].counting;
+    expect((await call('POST', '/names/check.bakery', { approve: true }, await admin())).status).toBe(200);
+    await gates[1].counting;
+    gates[0].release();
+    await stale;
+    gates[1].release();
+    await settled();
+    unhold();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a count saved after the admin approves the name a store uses for a vendor is redone', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['Farm Co'] }]);
+  try {
+    expect((await call('POST', '/stores/1/name', { name: 'Farm Co' }, farm)).status).toBe(201);
+    const [ask] = await json('GET', '/names', undefined, await admin());
+    const { gates, restore: unhold } = holdCountWrites('farm', 2);
+    const stale = call('GET', '/stores/1/matches', undefined, farm);
+    await gates[0].counting;
+    expect((await call('POST', `/names/${encodeURIComponent(ask.id)}`, { approve: true }, await admin())).status).toBe(200);
+    await gates[1].counting;
+    gates[0].release();
+    await stale;
+    gates[1].release();
+    await settled();
+    unhold();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a vendor’s first recount at a store that another vendor frees an item at meanwhile is redone', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  const restore = await cloverStore(['farm', 'bakery'], [{ id: 'I1', name: 'Gift Box', categories: ['farm', 'bakery'] }]);
+  try {
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    expect((await db.execute("SELECT count(*) AS n FROM to_confirm WHERE org_id = 'bakery'")).rows[0].n).toBe(0);
+    const first = holdCountWrite('bakery');
+    const before = call('GET', '/stores/1/matches', undefined, bakery);
+    await first.counting;
+    first.restore();
+    const box = String((await db.execute("SELECT id FROM products WHERE name = 'Gift Box'")).rows[0].id);
+    expect((await call('DELETE', `/products/${box}`, undefined, farm)).status).toBe(200);
+    first.release();
     await before;
     expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
     await settled();

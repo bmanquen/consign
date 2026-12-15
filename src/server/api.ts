@@ -817,7 +817,14 @@ const namesAt = async (db: Client, org: string, store: string) =>
 const isChecked = async (db: Client, org: string) => !(await db.execute({ sql: 'SELECT 1 FROM name_checks WHERE org_id = ?', args: [org] })).rows.length;
 
 const countVersion = async (db: Client, org: string, store: string) =>
-  Number((await db.execute({ sql: 'SELECT version FROM to_confirm WHERE org_id = ? AND store_id = ?', args: [org, store] })).rows[0]?.version ?? 0);
+  Number(
+    (
+      await db.execute({
+        sql: 'INSERT INTO to_confirm (org_id, store_id, items) VALUES (?, ?, NULL) ON CONFLICT DO UPDATE SET version = version RETURNING version',
+        args: [org, store],
+      })
+    ).rows[0]?.version ?? 0,
+  );
 
 async function countToConfirm(db: Client, org: string, store: string, m: Matched, seen: number, mail?: Mail) {
   const ids = JSON.stringify(m.state === 'ready' ? m.items.map((i) => i.id) : []);
@@ -1534,11 +1541,26 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (rest.length || !isKey(key) || typeof approve !== 'boolean' || (kind !== 'check' && kind !== 'name')) return send({ error: INVALID }, 400);
       if (kind === 'check') {
         if (!approve) return send({ error: INVALID }, 400);
-        const checked = await db.execute({ sql: 'DELETE FROM name_checks WHERE org_id = ?', args: [key] });
+        const [checked] = await db.batch(
+          [
+            { sql: 'DELETE FROM name_checks WHERE org_id = ?', args: [key] },
+            { sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ?', args: [key] },
+          ],
+          'write',
+        );
         if (checked.rowsAffected)
           announce(db, server, { sql: 'SELECT l.org_id, l.store_id FROM org_stores l JOIN stores s ON s.id = l.store_id WHERE l.org_id = ? AND s.register IS NOT NULL', args: [key] });
       } else {
-        const answered = await db.execute({ sql: "UPDATE name_requests SET status = ? WHERE id = ? AND status = 'waiting'", args: [approve ? 'approved' : 'declined', key] });
+        const [answered] = await db.batch(
+          [
+            { sql: "UPDATE name_requests SET status = ? WHERE id = ? AND status = 'waiting'", args: [approve ? 'approved' : 'declined', key] },
+            {
+              sql: "UPDATE to_confirm SET items = NULL, version = version + 1 WHERE EXISTS (SELECT 1 FROM name_requests r WHERE r.id = ? AND r.status = 'approved' AND r.org_id = to_confirm.org_id AND r.store_id = to_confirm.store_id)",
+              args: [key],
+            },
+          ],
+          'write',
+        );
         if (approve && answered.rowsAffected)
           announce(db, server, { sql: 'SELECT l.org_id, l.store_id FROM name_requests r JOIN org_stores l ON l.org_id = r.org_id AND l.store_id = r.store_id WHERE r.id = ?', args: [key] });
       }
