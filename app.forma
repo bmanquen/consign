@@ -1,35 +1,35 @@
 forma coffee
 
-// The colours of the React Native app this replaced (and React Navigation's light theme).
-// That app was light-only, so every token is fixed.
 theme
   // The app's tint. On Android it also seeds Material's whole scheme (bars, tab indicator, sheets,
   // dialogs, ripples) in place of the device's wallpaper palette.
-  AccentColor = #6f4e37  scheme=fixed
-  brand = #6f4e37  scheme=fixed
+  AccentColor = #035d70  scheme=fixed
+  brand = #035d70  scheme=fixed
   ink = #000000  scheme=fixed
-  ink.nav-dim = #6b625b  scheme=fixed
+  ink.nav-dim = #586b71  scheme=fixed
   ink.on-brand = #ffffff  scheme=fixed
-  ink.strong = #1f1a16  scheme=fixed
-  ink.muted = #6b625b  scheme=fixed
-  ink.empty = #6b625b  scheme=fixed
+  highlight = #f4a261  scheme=fixed
+  ink.on-highlight = #122a31  scheme=fixed
+  ink.strong = #122a31  scheme=fixed
+  ink.muted = #586b71  scheme=fixed
+  ink.empty = #586b71  scheme=fixed
   surface = #ffffff  scheme=fixed
-  surface.header = #fbf8f5  scheme=fixed
-  surface.tint = #f8f2ec  scheme=fixed
-  surface.chip = #f1e7df  scheme=fixed
-  line = #ebe3dc  scheme=fixed
+  surface.header = #f5f9fa  scheme=fixed
+  surface.tint = #ecf5f7  scheme=fixed
+  surface.chip = #e0eff3  scheme=fixed
+  line = #d9e6ea  scheme=fixed
   out.ink = #b4382b  scheme=fixed
   out.fill = #fbe9e6  scheme=fixed
   low.ink = #8a5800  scheme=fixed
   low.fill = #fdf1d8  scheme=fixed
   ok.ink = #2f7a46  scheme=fixed
   ok.fill = #e3f4e8  scheme=fixed
-  idle.ink = #6b625b  scheme=fixed
-  idle.fill = #f1e7df  scheme=fixed
+  idle.ink = #586b71  scheme=fixed
+  idle.fill = #e0eff3  scheme=fixed
   status.saved = #3d9a5b  scheme=fixed
   status.saving = #c8a24a  scheme=fixed
   // The store dropdown's shadow.
-  shadow = rgb(31 26 22 / 0.16)  scheme=fixed
+  shadow = rgb(18 42 49 / 0.16)  scheme=fixed
 
 // The Stores tab: SF Symbols' storefront on Apple, Material Symbols' (Apache 2.0) elsewhere.
 icons
