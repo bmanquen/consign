@@ -1,7 +1,5 @@
 forma coffee
 
-// Consign's teal, from its app icon, with apricot for counts and selections.
-// The app is light-only, so every token is fixed.
 theme
   // The app's tint. On Android it also seeds Material's whole scheme (bars, tab indicator, sheets,
   // dialogs, ripples) in place of the device's wallpaper palette.
