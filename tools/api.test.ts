@@ -4,7 +4,7 @@ import { createClient } from '@libsql/client';
 import { createHmac } from 'node:crypto';
 import { beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { handle, type Server } from '../src/server/api.ts';
-import { makeAuth, resend } from '../src/server/auth.ts';
+import { codeMail, makeAuth, resend } from '../src/server/auth.ts';
 import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
 import { seal, sealTokens, unseal } from '../src/server/tokens.ts';
 
@@ -728,6 +728,27 @@ const addVendor = async (org: string, email: string) => {
     'write',
   );
 };
+
+test('a sign-in code goes out through Resend as one email to the person who asked, and the code in it sets their password', async () => {
+  const sent: { url: string; once: string | null; body: unknown }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    sent.push({ url, once: new Headers(init?.headers).get('idempotency-key'), body: JSON.parse(String(init?.body)) });
+    return Response.json({ data: [{ id: 'e1' }] });
+  });
+  server.auth = makeAuth(db, { secret: 'test-secret-test-secret-test-secret', send: codeMail(resend('key', 'Consign <hi@example.com>')) });
+  try {
+    expect((await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'forget-password' }, '')).status).toBe(200);
+    expect(sent.map((s) => [s.url, s.once])).toEqual([['https://api.resend.com/emails/batch', null]]);
+    const [email] = [sent[0]?.body].flat();
+    expect(email).toMatchObject({ from: 'Consign <hi@example.com>', to: ['admin@example.com'] });
+    const code = /\b(\d{6}) is your Consign code\b/.exec(String(Reflect.get(Object(email), 'subject')))?.[1] ?? '';
+    expect(String(Reflect.get(Object(email), 'text'))).toContain(`Your code to set your Consign password is ${code}.`);
+    expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: code, password: PASSWORD }, '')).status).toBe(200);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
 
 test('only people a business added can set a password and sign in; a code works once', async () => {
   // Nobody signs themselves up, and an address nobody added gets no email.
