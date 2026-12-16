@@ -79,16 +79,29 @@ export const makeAuth = (db: Client, { secret, send, fixedCode }: AuthOptions) =
   });
 
 // Resend's REST API with fetch, so the Workers bundle needs no SDK.
-export const resend = (key: string, from: string) => async (to: string, code: string) => {
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      from,
-      to,
-      subject: `${code} is your Consign code`,
-      text: `Your code to set your Consign password is ${code}. It works once, for 10 minutes.\n\nIf you didn’t ask for it, ignore this email: your password stays as it is.`,
-    }),
-  });
-  if (!res.ok) throw new Error(`Resend answered ${res.status}`);
+export type Mail = (to: string[], subject: string, text: string, once?: string) => Promise<void>;
+export class Refused extends Error {}
+const RESEND_BATCH = 100;
+export const resend = (key: string, from: string): Mail => async (to, subject, text, once) => {
+  for (let start = 0; start < to.length; start += RESEND_BATCH) {
+    const res = await fetch('https://api.resend.com/emails/batch', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...(once && { 'idempotency-key': start ? `${once}/${start}` : once }) },
+      body: JSON.stringify(to.slice(start, start + RESEND_BATCH).map((person) => ({ from, to: [person], subject, text }))),
+    });
+    await sent(res, start === 0);
+  }
 };
+const sent = async (res: Response, first: boolean) => {
+  if (res.ok) return;
+  const answer: unknown = await res.json().catch(() => null);
+  const sentBefore = res.status === 409 && typeof answer === 'object' && answer !== null && 'name' in answer && answer.name === 'invalid_idempotent_request';
+  if (sentBefore) return;
+  throw first && res.status >= 400 && res.status < 500 && res.status !== 409 ? new Refused(`Resend refused it: ${res.status}`) : new Error(`Resend answered ${res.status}`);
+};
+export const codeMail = (mail: Mail) => (email: string, code: string) =>
+  mail(
+    [email],
+    `${code} is your Consign code`,
+    `Your code to set your Consign password is ${code}. It works once, for 10 minutes.\n\nIf you didn’t ask for it, ignore this email: your password stays as it is.`,
+  );

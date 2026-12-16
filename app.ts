@@ -56,10 +56,14 @@ async function names(code: string, list: List, storage: Storage): Promise<Result
     const body = await read(code, `/${list}?ids=text`, timeout);
     if (!body) return 'denied';
     if (!body.every(isRow)) throw new Error('The server returned an invalid list.');
-    return body.map((r) => ({ id: r.id, name: r.name, out: r.out, low: r.low, status: String(field(r, 'status') ?? '') }));
+    return body.map((r) => ({ id: r.id, name: r.name, out: r.out, low: r.low, status: field(r, 'status'), toConfirm: field(r, 'toConfirm') }));
   });
   if (got === 'denied') return { code, denied: true, items: [], offline: false };
-  const items = withAdds(got.value, waiting, list, (id, name) => ({ id, name, out: 0, low: 0, status: list === 'stores' ? 'unsynced' : '' }));
+  const rows = got.value.map((r) => {
+    const toConfirm = field(r, 'toConfirm');
+    return { ...r, status: String(field(r, 'status') ?? ''), toConfirm: typeof toConfirm === 'number' ? toConfirm : 0 };
+  });
+  const items = withAdds(rows, waiting, list, (id, name) => ({ id, name, out: 0, low: 0, status: list === 'stores' ? 'unsynced' : '', toConfirm: 0 }));
   return { code, denied: false, items: list === 'stores' ? await withWaitingTotals(storage, waiting, items) : items, offline: got.offline };
 }
 

@@ -4,7 +4,7 @@ import { createClient } from '@libsql/client';
 import { createHmac } from 'node:crypto';
 import { beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { handle, type Server } from '../src/server/api.ts';
-import { makeAuth } from '../src/server/auth.ts';
+import { codeMail, makeAuth, resend } from '../src/server/auth.ts';
 import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
 import { seal, sealTokens, unseal } from '../src/server/tokens.ts';
 
@@ -15,15 +15,22 @@ let db: ReturnType<typeof createClient>;
 let server: Server;
 // Codes sent by email, by address; every code is the last one sent there.
 let mail: Record<string, string>;
+let emails: { to: string[]; subject: string; text: string }[];
+let later: Promise<void>[];
+const settled = () => Promise.all(later.splice(0));
 let adminToken: string;
 const serverOn = (d: typeof db): Server => ({
   auth: makeAuth(d, { secret: 'test-secret-test-secret-test-secret', send: async (email, code) => void (mail[email] = code) }),
   teamCode: 'team',
   adminEmail: 'admin@example.com',
+  mail: async (to, subject, text) => void emails.push({ to, subject, text }),
+  later: (task) => void later.push(task()),
 });
 beforeEach(async () => {
   db = createClient({ url: ':memory:' });
   mail = {};
+  emails = [];
+  later = [];
   adminToken = '';
   server = serverOn(db);
   await db.batch(SCHEMA, 'write');
@@ -69,7 +76,7 @@ test('a store counts its products out (0) and low (1 to 3)', async () => {
   await call('POST', '/set', { storeId: 1, productId: 3, count: 4 });
   // A has no stock row (0, out), B is 3 (low), C is 4 (neither), D is set to 0 (out).
   await call('POST', '/set', { storeId: 1, productId: 4, count: 0 });
-  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 1, status: 'unsynced' }]);
+  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 1, status: 'unsynced', toConfirm: 0 }]);
 });
 
 test('+/− never goes below 0, and adds up when two people tap at once', async () => {
@@ -183,8 +190,8 @@ test('a deleted number is never reused, so a late tap for it never lands on anot
   ]);
   // Old builds' store totals count only the products they see: Decaf and Chai, not a phone-added Mocha.
   await json('POST', '/changes', { changes: [{ id: 'u-1', kind: 'add', list: 'products', name: 'Mocha' }] });
-  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 0, status: 'unsynced' }]);
-  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Downtown', out: 3, low: 0, status: 'unsynced' }]);
+  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 0, status: 'unsynced', toConfirm: 0 }]);
+  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Downtown', out: 3, low: 0, status: 'unsynced', toConfirm: 0 }]);
 });
 
 test('a database from before text IDs keeps its rows, numbered as before', async () => {
@@ -208,8 +215,8 @@ test('a database from before text IDs keeps its rows, numbered as before', async
   expect(await json('GET', '/stores/2/stock')).toEqual([{ id: 1, name: 'Decaf', count: 4 }]);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 1, delta: 1, changeId: 'c1' })).status).toBe(200);
   expect(await json('GET', '/stores?ids=text')).toEqual([
-    { id: '2', name: 'Airport', out: 0, low: 0, status: 'unsynced' },
-    { id: '1', name: 'Downtown', out: 1, low: 0, status: 'unsynced' },
+    { id: '2', name: 'Airport', out: 0, low: 0, status: 'unsynced', toConfirm: 0 },
+    { id: '1', name: 'Downtown', out: 1, low: 0, status: 'unsynced', toConfirm: 0 },
   ]);
   expect((await db.execute("SELECT typeof(store_id) AS t, count FROM stock")).rows.map((r) => [r.t, r.count])).toEqual([['text', 5]]);
   expect((await addStore('Uptown')).status).toBe(201);
@@ -722,6 +729,27 @@ const addVendor = async (org: string, email: string) => {
   );
 };
 
+test('a sign-in code goes out through Resend as one email to the person who asked, and the code in it sets their password', async () => {
+  const sent: { url: string; once: string | null; body: unknown }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    sent.push({ url, once: new Headers(init?.headers).get('idempotency-key'), body: JSON.parse(String(init?.body)) });
+    return Response.json({ data: [{ id: 'e1' }] });
+  });
+  server.auth = makeAuth(db, { secret: 'test-secret-test-secret-test-secret', send: codeMail(resend('key', 'Consign <hi@example.com>')) });
+  try {
+    expect((await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'forget-password' }, '')).status).toBe(200);
+    expect(sent.map((s) => [s.url, s.once])).toEqual([['https://api.resend.com/emails/batch', null]]);
+    const [email] = [sent[0]?.body].flat();
+    expect(email).toMatchObject({ from: 'Consign <hi@example.com>', to: ['admin@example.com'] });
+    const code = /\b(\d{6}) is your Consign code\b/.exec(String(Reflect.get(Object(email), 'subject')))?.[1] ?? '';
+    expect(String(Reflect.get(Object(email), 'text'))).toContain(`Your code to set your Consign password is ${code}.`);
+    expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: code, password: PASSWORD }, '')).status).toBe(200);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test('only people a business added can set a password and sign in; a code works once', async () => {
   // Nobody signs themselves up, and an address nobody added gets no email.
   expect((await call('POST', '/auth/sign-up/email', { email: 'stranger@example.com', password: PASSWORD, name: 'x' }, '')).status).not.toBe(200);
@@ -827,8 +855,8 @@ test('a vendor sees and changes only its own products, and the old team code is 
   expect(await farmJson('GET', '/products?ids=text')).toEqual([{ id: 'f1', name: 'Decaf', out: 0, low: 0 }]);
   await call('POST', '/changes', { changes: [{ id: 'f2', kind: 'adjust', storeId: '1', productId: 'f1', delta: 2 }] }, farm);
   // The shared store counts only the signed-in vendor's products: Off By One's Decaf is out, the farm's is low.
-  expect(await farmJson('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 0, low: 1, status: 'unsynced' }]);
-  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced' }]);
+  expect(await farmJson('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 0, low: 1, status: 'unsynced', toConfirm: 0 }]);
+  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced', toConfirm: 0 }]);
   expect(await farmJson('GET', '/stores/1/stock?ids=text')).toEqual([{ id: 'f1', name: 'Decaf', count: 2 }]);
   // Every write to Off By One's product is refused as if it were gone, and changes nothing.
   expect((await call('POST', '/set', { storeId: 1, productId: 1, count: 9 }, farm)).status).toBe(409);
@@ -873,7 +901,7 @@ test('a vendor reaches only its own stores; adding or deleting one changes only 
   const ids = async (code?: string) => (await json('GET', '/stores?ids=text', undefined, code)).map((s: { id: string }) => s.id);
   await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
   await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Eggs' }] }, farm);
-  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced' }]);
+  expect(await json('GET', '/stores?ids=text', undefined, farm)).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0, status: 'unsynced', toConfirm: 0 }]);
   expect((await call('GET', '/stores/2/stock', undefined, farm)).status).toBe(409);
   expect((await call('POST', '/set', { storeId: 2, productId: 'f1', count: 3 }, farm)).status).toBe(409);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 'f1', delta: 3 }, farm)).status).toBe(409);
@@ -1173,9 +1201,18 @@ test('asking to sync puts the store on the list at once as pending; declining ke
   const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
   const cookie = start.headers.get('set-cookie')?.split(';')[0] ?? '';
   const realFetch = globalThis.fetch;
-  globalThis.fetch = squareAnswers([{ id: 'L1', name: 'Farm Stand', status: 'ACTIVE' }]);
+  const answers = squareAnswers([{ id: 'L1', name: 'Farm Stand', status: 'ACTIVE' }]);
+  const catalog = {
+    objects: [
+      { type: 'CATEGORY', id: 'K1', category_data: { name: 'farm' } },
+      { type: 'ITEM', id: 'T1', item_data: { name: 'Eggs', categories: [{ id: 'K1' }], variations: [{ id: 'V1', item_variation_data: { name: 'Regular' } }] } },
+    ],
+  };
+  globalThis.fetch = asFetch(async (url, init) => (url.includes('/v2/catalog/list') ? Response.json(catalog) : answers(url, init)));
   try {
     expect((await get(`/square/callback?code=c&state=${state}`, cookie)).status).toBe(200);
+    await settled();
+    expect(emails.map((e) => [e.to, e.text.split('\n')[0]])).toEqual([[['farm@example.com'], 'Farm Stand is synced. 1 product is ready to confirm.']]);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1274,7 +1311,7 @@ test('a business signs up with an emailed code and syncs stores straight away', 
   expect(await json('GET', '/me', undefined, jo)).toEqual({ admin: false });
   expect((await call('POST', '/requests', { store: 'Green Co-op' }, jo)).status).toBe(201);
   expect((await json('POST', '/changes', { changes: [{ id: 'p1', kind: 'add', list: 'products', name: 'Eggs' }, { id: 'c1', kind: 'adjust', storeId: green, productId: 'p1', delta: 4 }] }, jo)).results).toEqual([{ id: 'p1', ok: true }, { id: 'c1', ok: true }]);
-  expect(await json('GET', '/stores?ids=text', undefined, jo)).toEqual([{ id: green, name: 'Green Co-op', out: 0, low: 0, status: 'synced' }]);
+  expect(await json('GET', '/stores?ids=text', undefined, jo)).toEqual([{ id: green, name: 'Green Co-op', out: 0, low: 0, status: 'synced', toConfirm: 0 }]);
   expect((await call('POST', '/requests', { store: 'Farm Stand', ownerName: 'Sam', ownerPhone: '555-010-2030', register: 'clover' }, jo)).status).toBe(201);
   const token = await admin();
   expect((await json('GET', '/orgs', undefined, token)).orgs.find((o: { name: string }) => o.name === 'Sheets Farm')).toMatchObject({ people: [{ email: 'jo@farm.example', role: 'owner' }] });
@@ -1512,6 +1549,8 @@ test('a vendor not found at a store names itself there, and matches once the adm
     const [ask] = await json('GET', '/names', undefined, await admin());
     expect([ask.kind, ask.business, ask.store, ask.name]).toEqual(['name', 'Sunrise Farm', 'Co-op', 'Sunrise Farms - Ann']);
     expect((await call('POST', `/names/${encodeURIComponent(ask.id)}`, { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    expect(emails.map((e) => e.text.split('\n')[0])).toEqual(['Co-op is synced. 1 product is ready to confirm.']);
     expect(await matchIds(farm)).toEqual(['I1']);
   } finally {
     restore();
@@ -1523,6 +1562,1045 @@ test('an unsynced store has nothing to match', async () => {
   await addStore('Corner');
   await db.execute("INSERT INTO org_stores VALUES ('Sunrise Farm', '1')");
   expect(await json('GET', '/stores/1/matches', undefined, farm)).toEqual({ state: 'unsynced', items: [], asked: null, counts: [] });
+});
+
+const toConfirm = async (code: string) => (await json('GET', '/stores?ids=text', undefined, code)).map((s: { name: string; toConfirm: number }) => [s.name, s.toConfirm]);
+
+test('the owner approving a store emails each vendor found there once, and the Stores list counts what it has to confirm', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  await addVendor('Hilltop', 'hill@example.com');
+  await db.execute("UPDATE member SET organizationId = 'Sunrise Farm' WHERE userId = 'hill@example.com'");
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  const links = await connectLinks();
+  await db.execute("INSERT INTO org_stores VALUES ('Sunrise Farm', '1'), ('Sunrise Bakery', '1')");
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const approve = async () => {
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    return get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '');
+  };
+  const realFetch = globalThis.fetch;
+  let itemReads = 0;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'C1', name: 'Sunrise Farm' }] });
+    if (u.pathname.endsWith('/items')) {
+      itemReads++;
+      return Response.json({ elements: ['Eggs', 'Honey'].map((name, n) => ({ id: `I${n}`, name, categories: { elements: [{ id: 'C1' }] } })) });
+    }
+    return Response.json({});
+  });
+  try {
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    expect((await approve()).status).toBe(200);
+    await settled();
+    expect(itemReads).toBe(1);
+    expect(emails).toEqual([
+      { to: ['farm@example.com', 'hill@example.com'], subject: 'Co-op is synced', text: 'Co-op is synced. 2 products are ready to confirm.\n\nOpen Co-op in Consign’s Stores tab to add them.' },
+    ]);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    expect((await approve()).status).toBe(200);
+    await settled();
+    expect(emails.length).toBe(1);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I0', productId: '', count: 5 }] }, farm)).status).toBe(200);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a business whose name the admin checks hears once about each synced store with products waiting', async () => {
+  expect((await call('POST', '/signup/code', { email: 'new@example.com', business: 'Sunrise Farm' }, '')).status).toBe(200);
+  expect((await call('POST', '/signup', { email: 'new@example.com', business: 'Sunrise Farm', otp: mail['new@example.com'], password: PASSWORD }, '')).status).toBe(200);
+  const token = await signIn('new@example.com');
+  const org = String((await db.execute("SELECT id FROM organization WHERE name = 'Sunrise Farm'")).rows[0].id);
+  const restore = await cloverStore([org], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  try {
+    expect(await toConfirm(token)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(token)).toEqual([['Co-op', 0]]);
+    const [check] = await json('GET', '/names', undefined, await admin());
+    expect((await call('POST', `/names/${encodeURIComponent(check.id)}`, { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    expect(emails.map((e) => [e.to, e.text.split('\n')[0]])).toEqual([[['new@example.com'], 'Co-op is synced. 1 product is ready to confirm.']]);
+    expect(await toConfirm(token)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a vendor at a synced store is counted from its Stores list once, again after leaving and rejoining, and seeing the checklist sends no email', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  const items = [
+    { id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'Bread', categories: ['Sunrise Bakery'] },
+  ];
+  const restore = await cloverStore(['Sunrise Farm', 'Sunrise Bakery'], items);
+  try {
+    expect(await matchIds(bakery)).toEqual(['I2']);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    const working = globalThis.fetch;
+    let catalogReads = 0;
+    globalThis.fetch = asFetch(async (url, init) => {
+      if (url.includes('/items')) catalogReads++;
+      return working(url, init);
+    });
+    await toConfirm(farm);
+    await toConfirm(bakery);
+    await settled();
+    globalThis.fetch = working;
+    expect(catalogReads).toBe(0);
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+    expect((await call('DELETE', '/stores/1', undefined, bakery)).status).toBe(200);
+    items.push({ id: 'I3', name: 'Rolls', categories: ['Sunrise Bakery'] });
+    expect((await call('POST', '/stores', { name: 'Co-op' }, bakery)).status).toBe(201);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+    expect(emails.length).toBe(1);
+  } finally {
+    restore();
+  }
+});
+
+test('the count retries a catalog read that failed, and stays right through confirms at once and a deleted product', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [
+    { id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] },
+    { id: 'I2', name: 'Honey', categories: ['Sunrise Farm'] },
+  ]);
+  const working = globalThis.fetch;
+  try {
+    globalThis.fetch = asFetch(async () => new Response(null, { status: 503 }));
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    globalThis.fetch = working;
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+    expect(emails.length).toBe(1);
+    const confirm = (itemId: string) => call('POST', '/stores/1/matches', { items: [{ itemId, productId: '', count: 1 }] }, farm);
+    expect((await Promise.all([confirm('I1'), confirm('I2')])).map((r) => r.status)).toEqual([200, 200]);
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    const eggs = String((await db.execute("SELECT id FROM products WHERE name = 'Eggs'")).rows[0].id);
+    expect((await call('DELETE', `/products/${eggs}`, undefined, farm)).status).toBe(200);
+    globalThis.fetch = asFetch(async () => new Response(null, { status: 503 }));
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    globalThis.fetch = working;
+    expect(await toConfirm(farm)).toEqual([['Co-op', 0]]);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect(emails.length).toBe(1);
+  } finally {
+    globalThis.fetch = working;
+    restore();
+  }
+});
+
+const holdCountWrites = (org: string, n = 1) => {
+  const batch = db.batch.bind(db);
+  const gates = Array.from({ length: n }, () => {
+    let release = () => {};
+    let reached = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    const counting = new Promise<void>((done) => (reached = done));
+    return { held, counting, release, reached };
+  });
+  let next = 0;
+  db.batch = async (stmts, mode) => {
+    const gate = gates[next];
+    if (gate && stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('INSERT INTO to_confirm') && Array.isArray(t.args) && t.args[0] === org)) {
+      next++;
+      gate.reached();
+      await gate.held;
+    }
+    return batch(stmts, mode);
+  };
+  return { gates, restore: () => (db.batch = batch) };
+};
+const holdCountWrite = (org: string) => {
+  const { gates, restore } = holdCountWrites(org);
+  return { counting: gates[0].counting, release: gates[0].release, restore };
+};
+
+test('a checklist read that overlaps a confirm never saves the item as still to confirm', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  const hold = holdCountWrite('Sunrise Farm');
+  try {
+    const slow = call('GET', '/stores/1/matches', undefined, farm);
+    await hold.counting;
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    hold.release();
+    expect((await slow).status).toBe(200);
+    expect((await db.execute("SELECT items FROM to_confirm WHERE org_id = 'Sunrise Farm'")).rows.map((r) => r.items)).toEqual([0]);
+  } finally {
+    hold.restore();
+    restore();
+  }
+});
+
+test('a recount that started before another vendor freed an item, or before a name check, never overwrites the newer count', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('bakery', 0)");
+  const restore = await cloverStore(['farm', 'bakery'], [{ id: 'I1', name: 'Gift Box', categories: ['farm', 'bakery'] }]);
+  try {
+    const checking = holdCountWrite('bakery');
+    const stale = call('GET', '/stores/1/matches', undefined, bakery);
+    await checking.counting;
+    checking.restore();
+    expect((await call('POST', '/names/check.bakery', { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    checking.release();
+    await stale;
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    await toConfirm(bakery);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 0]]);
+    const freeing = holdCountWrite('bakery');
+    const before = call('GET', '/stores/1/matches', undefined, bakery);
+    await freeing.counting;
+    freeing.restore();
+    const box = String((await db.execute("SELECT id FROM products WHERE name = 'Gift Box'")).rows[0].id);
+    expect((await call('DELETE', `/products/${box}`, undefined, farm)).status).toBe(200);
+    freeing.release();
+    await before;
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a checking result saved after the name is approved is redone', async () => {
+  await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('bakery', 0)");
+  const restore = await cloverStore(['farm', 'bakery'], [{ id: 'I1', name: 'Gift Box', categories: ['farm', 'bakery'] }]);
+  try {
+    const { gates, restore: unhold } = holdCountWrites('bakery', 2);
+    const stale = call('GET', '/stores/1/matches', undefined, bakery);
+    await gates[0].counting;
+    expect((await call('POST', '/names/check.bakery', { approve: true }, await admin())).status).toBe(200);
+    await gates[1].counting;
+    gates[0].release();
+    await stale;
+    gates[1].release();
+    await settled();
+    unhold();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a count saved after the admin approves the name a store uses for a vendor is redone', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['Farm Co'] }]);
+  try {
+    expect((await call('POST', '/stores/1/name', { name: 'Farm Co' }, farm)).status).toBe(201);
+    const [ask] = await json('GET', '/names', undefined, await admin());
+    const { gates, restore: unhold } = holdCountWrites('farm', 2);
+    const stale = call('GET', '/stores/1/matches', undefined, farm);
+    await gates[0].counting;
+    expect((await call('POST', `/names/${encodeURIComponent(ask.id)}`, { approve: true }, await admin())).status).toBe(200);
+    await gates[1].counting;
+    gates[0].release();
+    await stale;
+    gates[1].release();
+    await settled();
+    unhold();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a vendor’s first recount at a store that another vendor frees an item at meanwhile is redone', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  const restore = await cloverStore(['farm', 'bakery'], [{ id: 'I1', name: 'Gift Box', categories: ['farm', 'bakery'] }]);
+  try {
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    expect((await db.execute("SELECT count(*) AS n FROM to_confirm WHERE org_id = 'bakery'")).rows[0].n).toBe(0);
+    const first = holdCountWrite('bakery');
+    const before = call('GET', '/stores/1/matches', undefined, bakery);
+    await first.counting;
+    first.restore();
+    const box = String((await db.execute("SELECT id FROM products WHERE name = 'Gift Box'")).rows[0].id);
+    expect((await call('DELETE', `/products/${box}`, undefined, farm)).status).toBe(200);
+    first.release();
+    await before;
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a count saved from before the owner approved the store is redone after it syncs, and the checklist that redid it counts as telling the vendor', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  const links = await connectLinks();
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1')");
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'C1', name: 'farm' }] });
+    if (u.pathname.endsWith('/items')) return Response.json({ elements: [{ id: 'I1', name: 'Eggs', categories: { elements: [{ id: 'C1' }] } }] });
+    return Response.json({});
+  });
+  const { gates, restore: unhold } = holdCountWrites('farm', 2);
+  try {
+    const stale = json('GET', '/stores/1/matches', undefined, farm);
+    await gates[0].counting;
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    await gates[1].counting;
+    gates[0].release();
+    expect((await stale).state).toBe('ready');
+    gates[1].release();
+    await settled();
+    unhold();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect(emails.length).toBe(0);
+  } finally {
+    unhold();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a business with nobody in it when its products are ready is told once someone joins', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('farm', 0)");
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  try {
+    await db.execute("UPDATE member SET organizationId = 'offbyone' WHERE userId = 'farm@example.com'");
+    expect((await call('POST', '/names/check.farm', { approve: true }, await admin())).status).toBe(200);
+    await settled();
+    expect(emails.length).toBe(0);
+    await db.execute("UPDATE member SET organizationId = 'farm' WHERE userId = 'farm@example.com'");
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    restore();
+  }
+});
+
+const sqlOf = (t: unknown) => (typeof t === 'string' ? t : typeof t === 'object' && t !== null && 'sql' in t && typeof t.sql === 'string' ? t.sql : '');
+const argsOf = (t: unknown) => (typeof t === 'object' && t !== null && 'args' in t && Array.isArray(t.args) ? t.args : []);
+
+test('one approval that recounts several vendors never saves a vendor’s count from a catalog older than its newest one', async () => {
+  await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  const links = await connectLinks();
+  await db.execute("INSERT INTO org_stores VALUES ('farm', '1'), ('bakery', '1')");
+  const items = [{ id: 'I1', name: 'Eggs', category: 'farm' }, { id: 'I2', name: 'Bread', category: 'bakery' }];
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'farm', name: 'farm' }, { id: 'bakery', name: 'bakery' }] });
+    if (u.pathname.endsWith('/items')) return Response.json({ elements: items.map((i) => ({ id: i.id, name: i.name, categories: { elements: [{ id: i.category }] } })) });
+    return Response.json({});
+  });
+  const { gates, restore: unhold } = holdCountWrites('farm', 1);
+  try {
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    await gates[0].counting;
+    items.push({ id: 'I3', name: 'Rolls', category: 'bakery' });
+    await json('GET', '/stores/1/matches', undefined, bakery);
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+    gates[0].release();
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+  } finally {
+    unhold();
+    globalThis.fetch = realFetch;
+  }
+});
+
+for (const background of [true, false])
+  test(`two recounts ${background ? 'in the background' : 'from the checklist'} that start from the same count keep the newer catalog’s count`, async () => {
+    const farm = await vendorToken('farm', 'farm@example.com');
+    const items = [{ id: 'I1', name: 'Eggs', categories: ['farm'] }];
+    const restore = await cloverStore(['farm'], items);
+    const { gates, restore: unhold } = holdCountWrites('farm', 2);
+    try {
+      const recount = async () => {
+        const answered = background ? toConfirm(farm) : json('GET', '/stores/1/matches', undefined, farm);
+        return background ? (await answered, settled()) : answered;
+      };
+      const older = recount();
+      await gates[0].counting;
+      items.push({ id: 'I2', name: 'Honey', categories: ['farm'] });
+      const newer = recount();
+      await gates[1].counting;
+      gates[0].release();
+      await older;
+      gates[1].release();
+      await newer;
+      await toConfirm(farm);
+      await settled();
+      expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+    } finally {
+      unhold();
+      restore();
+    }
+  });
+
+test('a recount of a store whose Clover merchant moves to another store meanwhile is neither saved nor emailed', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories') || u.pathname.endsWith('/items')) return catalog(url, init);
+    return Response.json({});
+  });
+  await addStore('Market');
+  const market = String((await db.execute("SELECT id FROM stores WHERE name = 'Market'")).rows[0].id);
+  const links: { clover: string } = await json('GET', `/stores/${market}/connect`, undefined, await admin());
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const { gates, restore: unhold } = holdCountWrites('farm', 1);
+  try {
+    await toConfirm(farm);
+    await gates[0].counting;
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    expect((await db.execute("SELECT register FROM stores WHERE id = '1'")).rows[0].register).toBe(null);
+    gates[0].release();
+    await settled();
+    expect(emails).toEqual([]);
+    expect((await db.execute("SELECT items FROM to_confirm WHERE org_id = 'farm' AND store_id = '1'")).rows.map((r) => r.items)).not.toEqual([1]);
+  } finally {
+    unhold();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('a ready email already claimed is not sent once the store’s Clover merchant moves to another store', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  globalThis.fetch = asFetch(async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === '/oauth/v2/token') return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    if (u.pathname.endsWith('/categories') || u.pathname.endsWith('/items')) return catalog(url, init);
+    return Response.json({});
+  });
+  await addStore('Market');
+  const market = String((await db.execute("SELECT id FROM stores WHERE name = 'Market'")).rows[0].id);
+  const links: { clover: string } = await json('GET', `/stores/${market}/connect`, undefined, await admin());
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
+  const batch = db.batch.bind(db);
+  let [reached, release] = [() => {}, () => {}];
+  const looking = new Promise<void>((done) => (reached = done));
+  const held = new Promise<void>((done) => (release = done));
+  db.batch = async (stmts, mode) => {
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      reached();
+      await held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    await toConfirm(farm);
+    await looking;
+    const start = await get(links.clover);
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=${state}`, start.headers.get('set-cookie')?.split(';')[0] ?? '')).status).toBe(200);
+    release();
+    await settled();
+    expect(emails).toEqual([]);
+  } finally {
+    db.batch = batch;
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('a ready email already claimed is not sent once the vendor opens the checklist', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const batch = db.batch.bind(db);
+  let [reached, release] = [() => {}, () => {}];
+  const looking = new Promise<void>((done) => (reached = done));
+  const held = new Promise<void>((done) => (release = done));
+  db.batch = async (stmts, mode) => {
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      reached();
+      await held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    await toConfirm(farm);
+    await looking;
+    expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('ready');
+    release();
+    await settled();
+    expect(emails).toEqual([]);
+  } finally {
+    db.batch = batch;
+    restore();
+  }
+});
+
+test('a checklist whose count lost to a newer one and then could not read the catalog does not count as telling the vendor', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let down = false;
+  globalThis.fetch = asFetch(async (url, init) => (down ? Promise.reject(new Error('Clover down')) : catalog(url, init)));
+  const { gates, restore: unhold } = holdCountWrites('farm', 1);
+  const batch = db.batch.bind(db);
+  let [reached, release] = [() => {}, () => {}];
+  const looking = new Promise<void>((done) => (reached = done));
+  const held = new Promise<void>((done) => (release = done));
+  db.batch = async (stmts, mode) => {
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      reached();
+      await held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    const checklist = json('GET', '/stores/1/matches', undefined, farm);
+    await gates[0].counting;
+    await toConfirm(farm);
+    await looking;
+    down = true;
+    gates[0].release();
+    expect((await checklist).state).toBe('unreadable');
+    down = false;
+    release();
+    await settled();
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    db.batch = batch;
+    unhold();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('a checklist that counted before the name check is approved does not silence the email the approval brings', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  await db.execute("INSERT INTO name_checks VALUES ('farm', 0)");
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const [execute, batch] = [db.execute.bind(db), db.batch.bind(db)];
+  const gate = () => {
+    let [reached, release] = [() => {}, () => {}];
+    const at = new Promise<void>((done) => (reached = done));
+    const held = new Promise<void>((done) => (release = done));
+    return { at, held, reached, release };
+  };
+  const [telling, looking] = [gate(), gate()];
+  const checklistTells = (t: unknown) => sqlOf(t).startsWith('UPDATE to_confirm SET told_at') && sqlOf(t).includes('told_at IS NULL');
+  db.execute = async (stmt) => {
+    if (checklistTells(stmt)) {
+      telling.reached();
+      await telling.held;
+    }
+    return execute(stmt);
+  };
+  db.batch = async (stmts, mode) => {
+    if (stmts.some(checklistTells)) {
+      telling.reached();
+      await telling.held;
+    }
+    if (stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      looking.reached();
+      await looking.held;
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    const checklist = json('GET', '/stores/1/matches', undefined, farm);
+    await telling.at;
+    expect((await call('POST', '/names/check.farm', { approve: true }, await admin())).status).toBe(200);
+    await looking.at;
+    telling.release();
+    const shown = (await checklist).items.length;
+    looking.release();
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual(shown ? [] : [['farm@example.com']]);
+  } finally {
+    Object.assign(db, { execute, batch });
+    restore();
+  }
+});
+
+test('a checklist whose every count attempt loses to a newer change shows nothing it would not count as telling the vendor', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const { gates, restore: unhold } = holdCountWrites('farm', 3);
+  try {
+    const checklist = json('GET', '/stores/1/matches', undefined, farm);
+    for (const gate of gates) {
+      await gate.counting;
+      await db.execute("UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = 'farm'");
+      gate.release();
+    }
+    const shown = (await checklist).items.length;
+    unhold();
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual(shown ? [] : [['farm@example.com']]);
+  } finally {
+    unhold();
+    restore();
+  }
+});
+
+test('a lost database answer before the email goes out leaves it to be sent, even a day later', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const execute = db.execute.bind(db);
+  let lose = true;
+  db.execute = async (stmt) => {
+    const answer = await execute(stmt);
+    if (lose && sqlOf(stmt).includes('SET asked_at = coalesce')) {
+      lose = false;
+      throw new Error('answer lost');
+    }
+    return answer;
+  };
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(emails).toEqual([]);
+    setSystemTime(new Date(Date.now() + 25 * 3_600_000));
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    setSystemTime();
+    db.execute = execute;
+    restore();
+  }
+});
+
+test('a vendor that removes a store while its recount is starting is neither counted nor emailed there', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const execute = db.execute.bind(db);
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  let reached = () => {};
+  const starting = new Promise<void>((done) => (reached = done));
+  let waiting = true;
+  db.execute = async (stmt) => {
+    if (waiting && sqlOf(stmt).startsWith('INSERT INTO to_confirm (org_id, store_id, items) VALUES') && argsOf(stmt)[0] === 'farm') {
+      waiting = false;
+      reached();
+      await held;
+    }
+    return execute(stmt);
+  };
+  try {
+    await toConfirm(farm);
+    await starting;
+    expect((await call('DELETE', '/stores/1', undefined, farm)).status).toBe(200);
+    release();
+    await settled();
+    expect(emails.length).toBe(0);
+    expect((await db.execute("SELECT count(*) AS n FROM to_confirm WHERE org_id = 'farm' AND items IS NOT NULL")).rows[0].n).toBe(0);
+  } finally {
+    db.execute = execute;
+    restore();
+  }
+});
+
+const loseAnswerOnce = (method: 'execute' | 'batch', lost: (sql: string) => boolean) => {
+  const [execute, batch] = [db.execute.bind(db), db.batch.bind(db)];
+  let waiting = true;
+  const lose = () => {
+    waiting = false;
+    throw new Error('answer lost');
+  };
+  if (method === 'execute')
+    db.execute = async (stmt) => {
+      const done = await execute(stmt);
+      return waiting && lost(sqlOf(stmt)) ? lose() : done;
+    };
+  else
+    db.batch = async (stmts, mode) => {
+      const done = await batch(stmts, mode);
+      return waiting && stmts.some((t) => lost(sqlOf(t))) ? lose() : done;
+    };
+  return () => Object.assign(db, { execute, batch });
+};
+const toldInTheEnd = async (code: string) => {
+  for (let tries = 0; tries < 3; tries++) {
+    await toConfirm(code);
+    await settled();
+  }
+  expect(await toConfirm(code)).toEqual([['Co-op', 1]]);
+  expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+};
+
+test('a lost answer while finding the stores to count still ends with the vendor counted and told', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const found = loseAnswerOnce('execute', (sql) => sql.includes('FROM org_stores l JOIN stores s ON s.id = l.store_id'));
+  try {
+    await toldInTheEnd(farm);
+  } finally {
+    found();
+    restore();
+  }
+});
+
+test('a lost answer while claiming the email still ends with the vendor told', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const claimed = loseAnswerOnce('batch', (sql) => /SET (claim|told(_at)?) = \?3/.test(sql));
+  try {
+    await toldInTheEnd(farm);
+  } finally {
+    claimed();
+    restore();
+  }
+});
+
+test('an email Resend took but whose answer was lost is not sent again', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  const kept = new Map<string, string>();
+  let delivered = 0;
+  let lose = true;
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    const key = new Headers(init?.headers).get('idempotency-key') ?? '';
+    const body = String(init?.body);
+    const before = kept.get(key);
+    if (before !== undefined) return before === body ? Response.json({ id: 'e1' }) : Response.json({ name: 'invalid_idempotent_request' }, { status: 409 });
+    kept.set(key, body);
+    delivered++;
+    if (lose) {
+      lose = false;
+      throw new Error('answer lost');
+    }
+    return Response.json({ id: 'e1' });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    for (let tries = 0; tries < 3; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(delivered).toBe(1);
+    expect([...kept.keys()]).toEqual(['ready/farm/1']);
+    expect((await db.execute("SELECT told_at IS NOT NULL AS told FROM to_confirm WHERE org_id = 'farm'")).rows[0].told).toBe(1);
+  } finally {
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('an email whose answer was lost is not sent again a day later, after Resend forgets it', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let delivered = 0;
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    delivered++;
+    throw new Error('answer lost');
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(delivered).toBe(1);
+    setSystemTime(new Date(Date.now() + 25 * 3_600_000));
+    for (let tries = 0; tries < 2; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(delivered).toBe(1);
+    expect((await db.execute("SELECT told_at IS NOT NULL AS told FROM to_confirm WHERE org_id = 'farm'")).rows[0].told).toBe(1);
+  } finally {
+    setSystemTime();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('a vendor who opens the checklist while the email is being sent is not emailed again after that send fails', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  let fail = () => {};
+  let sending = () => {};
+  const started = new Promise<void>((done) => (sending = done));
+  let tries = 0;
+  server.mail = async () => {
+    tries++;
+    if (tries > 1) return;
+    sending();
+    await new Promise<void>((_, reject) => (fail = () => reject(new Error('Resend down'))));
+  };
+  try {
+    await toConfirm(farm);
+    await started;
+    expect((await json('GET', '/stores/1/matches', undefined, farm)).state).toBe('ready');
+    fail();
+    await settled().catch(() => undefined);
+    await toConfirm(farm);
+    await settled();
+    expect(tries).toBe(1);
+  } finally {
+    restore();
+  }
+});
+
+test('every member of a large business gets their own ready email, within Resend’s limits', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const now = new Date().toISOString();
+  const people = Array.from({ length: 101 }, (_, n) => `p${n}@example.com`);
+  await db.batch(
+    people.flatMap((email) => [
+      { sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?1, ?1, 1, ?2, ?2)', args: [email, now] },
+      { sql: "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?1, 'farm', ?1, 'member', ?2)", args: [email, now] },
+    ]),
+    'write',
+  );
+  const catalog = globalThis.fetch;
+  const got: string[][] = [];
+  const keys: string[] = [];
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    const body: unknown = JSON.parse(String(init?.body));
+    const emails: unknown[] = Array.isArray(body) ? body : [body];
+    const to = emails.map((e) => [typeof e === 'object' && e !== null ? Reflect.get(e, 'to') : undefined].flat().map(String));
+    if (emails.length > 100 || to.some((t) => t.length > 50)) return Response.json({ name: 'validation_error' }, { status: 422 });
+    got.push(...to);
+    keys.push(new Headers(init?.headers).get('idempotency-key') ?? '');
+    return Response.json({ data: emails.map((_, n) => ({ id: `e${n}` })) });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(got.every((t) => t.length === 1)).toBe(true);
+    expect(got.flat().sort()).toEqual(['farm@example.com', ...people].sort());
+    expect(new Set(keys).size).toBe(keys.length);
+  } finally {
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('an email Resend refused is still sent once Resend takes it, even a day later', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let [refuse, delivered] = [true, 0];
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) return catalog(url, init);
+    if (refuse) return Response.json({ name: 'rate_limit_exceeded' }, { status: 429 });
+    delivered++;
+    return Response.json({ id: 'e1' });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    setSystemTime(new Date(Date.now() + 25 * 3_600_000));
+    refuse = false;
+    for (let tries = 0; tries < 2; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(delivered).toBe(1);
+  } finally {
+    setSystemTime();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('an email Resend refuses waits ten minutes before the Stores list tries it again', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let [asks, reads] = [0, 0];
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) {
+      reads++;
+      return catalog(url, init);
+    }
+    asks++;
+    return Response.json({ name: 'invalid_from_address' }, { status: 403 });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    const [asked, read] = [asks, reads];
+    for (let polls = 0; polls < 3; polls++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect([asks, reads]).toEqual([asked, read]);
+    setSystemTime(new Date(Date.now() + 11 * 60_000));
+    await toConfirm(farm);
+    await settled();
+    expect(asks).toBe(asked + 1);
+  } finally {
+    setSystemTime();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
+test('the Stores list counts what a vendor has to confirm while its email keeps failing', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  let tries = 0;
+  server.mail = async () => {
+    tries++;
+    throw new Error('Resend down');
+  };
+  try {
+    for (let polls = 0; polls < 3; polls++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect(tries).toBeGreaterThan(1);
+  } finally {
+    restore();
+  }
+});
+
+test('an email claim that neither sent nor let go is tried again once it expires', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const [execute, batch] = [db.execute.bind(db), db.batch.bind(db)];
+  let [lookup, letGo] = [true, true];
+  db.batch = async (stmts, mode) => {
+    if (lookup && stmts.some((t) => sqlOf(t).startsWith('SELECT u.email'))) {
+      lookup = false;
+      throw new Error('database down');
+    }
+    return batch(stmts, mode);
+  };
+  db.execute = async (stmt) => {
+    if (letGo && /SET claim = (NULL|iif)/.test(sqlOf(stmt))) {
+      letGo = false;
+      throw new Error('database down');
+    }
+    return execute(stmt);
+  };
+  try {
+    for (let tries = 0; tries < 3; tries++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect(emails.length).toBe(0);
+    setSystemTime(new Date(Date.now() + 11 * 60_000));
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.to)).toEqual([['farm@example.com']]);
+  } finally {
+    setSystemTime();
+    Object.assign(db, { execute, batch });
+    restore();
+  }
+});
+
+test('a lookup that fails before the email goes out leaves the vendor to be told on the next try', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const restore = await cloverStore(['Sunrise Farm'], [{ id: 'I1', name: 'Eggs', categories: ['Sunrise Farm'] }]);
+  const batch = db.batch.bind(db);
+  let failing = true;
+  db.batch = async (stmts, mode) => {
+    if (failing && stmts.some((t) => typeof t !== 'string' && 'sql' in t && t.sql.startsWith('SELECT u.email'))) {
+      failing = false;
+      throw new Error('lookup failed');
+    }
+    return batch(stmts, mode);
+  };
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(emails.length).toBe(0);
+    await toConfirm(farm);
+    await settled();
+    expect(emails.map((e) => e.text.split('\n')[0])).toEqual(['Co-op is synced. 1 product is ready to confirm.']);
+  } finally {
+    db.batch = batch;
+    restore();
+  }
+});
+
+test('an item both vendors match leaves the other vendor’s count once one confirms it', async () => {
+  const farm = await vendorToken('Sunrise Farm', 'farm@example.com');
+  const bakery = await vendorToken('Sunrise Bakery', 'bakery@example.com');
+  const restore = await cloverStore(['Sunrise Farm', 'Sunrise Bakery'], [
+    { id: 'I1', name: 'Gift Box', categories: ['Sunrise Farm', 'Sunrise Bakery'] },
+    { id: 'I2', name: 'Bread', categories: ['Sunrise Bakery'] },
+  ]);
+  try {
+    await toConfirm(bakery);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 2]]);
+    expect((await call('POST', '/stores/1/matches', { items: [{ itemId: 'I1', productId: '', count: 1 }] }, farm)).status).toBe(200);
+    await toConfirm(bakery);
+    await settled();
+    expect(await toConfirm(bakery)).toEqual([['Co-op', 1]]);
+  } finally {
+    restore();
+  }
+});
+
+test('a vendor the admin takes off a store and puts back is counted again', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const items = [{ id: 'I1', name: 'Eggs', categories: ['farm'] }];
+  const restore = await cloverStore(['farm'], items);
+  try {
+    await toConfirm(farm);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 1]]);
+    expect((await call('DELETE', '/orgs/farm/stores/1', undefined, await admin())).status).toBe(200);
+    items.push({ id: 'I2', name: 'Honey', categories: ['farm'] });
+    expect((await call('POST', '/orgs/farm/stores', { storeId: '1' }, await admin())).status).toBe(200);
+    await toConfirm(farm);
+    await settled();
+    expect(await toConfirm(farm)).toEqual([['Co-op', 2]]);
+  } finally {
+    restore();
+  }
 });
 
 test('an item another vendor already confirmed leaves every other vendor’s list', async () => {

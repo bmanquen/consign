@@ -3,7 +3,7 @@
 // server.ts serves it on 127.0.0.1:8787 for local dev and Exact's tests.
 import type { Client, InStatement, Transaction } from '@libsql/client/web';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import type { Auth } from './auth';
+import { Refused, type Auth, type Mail } from './auth';
 import { OFF_BY_ONE } from './db';
 import { seal, tokenEncryptionKey, unseal } from './tokens';
 
@@ -42,13 +42,20 @@ const names = async (db: Client, list: List, old: boolean, org: string) =>
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) BETWEEN 1 AND ${LOW}), 0) AS low,
                CASE WHEN ${CONNECTED_REGISTER} IS NOT NULL OR EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.status = 'connected') THEN 'synced'
                  WHEN EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.${OPEN}) THEN 'pending'
-                 ELSE 'unsynced' END AS status
+                 ELSE 'unsynced' END AS status,
+               CASE WHEN ${CONNECTED_REGISTER} IS NULL THEN 0 ELSE (SELECT items FROM to_confirm c WHERE c.org_id = ?1 AND c.store_id = s.id) END AS to_confirm
              FROM stores s JOIN org_stores l ON l.store_id = s.id AND l.org_id = ?1 LEFT JOIN products p ON p.org_id = ?1 AND ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
              GROUP BY s.id ORDER BY s.name`
           : 'SELECT id, name, 0 AS out, 0 AS low FROM products WHERE org_id = ? ORDER BY name',
         args: [org],
       })
-    ).rows.map((r) => ({ id: r.id, name: String(r.name), out: Number(r.out), low: Number(r.low), ...(list === 'stores' && { status: String(r.status) }) })),
+    ).rows.map((r) => ({
+      id: r.id,
+      name: String(r.name),
+      out: Number(r.out),
+      low: Number(r.low),
+      ...(list === 'stores' && { status: String(r.status), toConfirm: r.to_confirm === null ? null : Number(r.to_confirm) }),
+    })),
     old,
   );
 
@@ -153,7 +160,8 @@ const stateCookie = (req: Request, name: string) => {
 
 // Square OAuth: /square/connect?link=… is the approve link, /square/callback its Redirect URL. No team code,
 // because the store owner opens them.
-async function square(req: Request, path: string, db: Client, signing: string): Promise<Response> {
+async function square(req: Request, path: string, db: Client, server: Server): Promise<Response> {
+  const signing = server.auth.options.secret;
   const [appId, secret, key] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET, tokenEncryptionKey()];
   if (!appId || !secret || !key) return page('Square isn’t set up on this server yet.', 500);
   const host = process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
@@ -259,6 +267,7 @@ async function square(req: Request, path: string, db: Client, signing: string): 
     } finally {
       tx.close();
     }
+    announce(db, server, vendorsAtStore(store));
   } catch {
     return failed();
   }
@@ -299,6 +308,10 @@ const saveClover = async (db: Client, key: string, merchantId: string, t: Clover
         ? []
         : [
             {
+              sql: "UPDATE to_confirm SET items = NULL, version = version + 1 WHERE store_id IN (SELECT id FROM stores WHERE register = 'clover' AND register_merchant_id = ?1 AND id != ?2)",
+              args: [merchantId, store],
+            },
+            {
               sql: `UPDATE stores SET register = CASE WHEN id = ?2 THEN 'clover' END, register_merchant_id = CASE WHEN id = ?2 THEN ?1 END, register_location_id = NULL
                     WHERE id = ?2 OR (register = 'clover' AND register_merchant_id = ?1)`,
               args: [merchantId, store],
@@ -311,6 +324,7 @@ const saveClover = async (db: Client, key: string, merchantId: string, t: Clover
 const answerRequests = (store: string) => [
   { sql: `INSERT OR IGNORE INTO org_stores SELECT org_id, store_id FROM store_requests WHERE store_id = ? AND ${OPEN}`, args: [store] },
   { sql: `UPDATE store_requests SET status = 'connected' WHERE store_id = ? AND ${OPEN}`, args: [store] },
+  { sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE store_id = ?', args: [store] },
 ];
 const cloverPost = async (path: string, body: Record<string, string>) => {
   const res = await fetch(cloverHosts().api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -321,7 +335,8 @@ const cloverPost = async (path: string, body: Record<string, string>) => {
 // Clover OAuth (v2, expiring tokens): /clover/connect?link=… is the approve link, which the admin makes for one store,
 // and /clover/callback its Site URL. No team code, because the store owner opens them. Read-only is set on the
 // Clover app itself (Merchant, Inventory and Orders: Read), not in this link.
-async function clover(req: Request, path: string, db: Client, signing: string): Promise<Response> {
+async function clover(req: Request, path: string, db: Client, server: Server): Promise<Response> {
+  const signing = server.auth.options.secret;
   const [appId, secret, key] = [process.env.CLOVER_APP_ID, process.env.CLOVER_APP_SECRET, tokenEncryptionKey()];
   if (!appId || !secret || !key) return page('Clover isn’t set up on this server yet.', 500);
   const q = new URL(req.url).searchParams;
@@ -350,6 +365,7 @@ async function clover(req: Request, path: string, db: Client, signing: string): 
     if (!m.ok) return failed();
     // Approving again replaces the tokens.
     await saveClover(db, key, merchantId, t, store);
+    announce(db, server, vendorsAtStore(store));
   } catch {
     return failed();
   }
@@ -805,10 +821,129 @@ const namesAt = async (db: Client, org: string, store: string) =>
   );
 const isChecked = async (db: Client, org: string) => !(await db.execute({ sql: 'SELECT 1 FROM name_checks WHERE org_id = ?', args: [org] })).rows.length;
 
+const countVersion = async (db: Client, org: string, store: string) =>
+  Number(
+    (
+      await db.execute({
+        sql: 'INSERT INTO to_confirm (org_id, store_id, items) VALUES (?, ?, NULL) ON CONFLICT DO UPDATE SET version = version RETURNING version',
+        args: [org, store],
+      })
+    ).rows[0]?.version ?? 0,
+  );
+
+const CLAIM_MS = 600_000;
+const RESEND_KEEPS_MS = 23 * 3_600_000;
+const toRecount = (cutoff: number) =>
+  `NOT EXISTS (SELECT 1 FROM to_confirm c WHERE c.org_id = l.org_id AND c.store_id = l.store_id AND c.items IS NOT NULL
+     AND NOT (c.items > 0 AND c.told_at IS NULL AND (c.claim IS NULL OR c.claimed_at < ${cutoff})))`;
+
+async function countToConfirm(db: Client, org: string, store: string, m: Matched, seen: number, mail?: Mail) {
+  const ids = JSON.stringify(m.state === 'ready' ? m.items.map((i) => i.id) : []);
+  const open = '(SELECT count(*) FROM json_each(?3) j WHERE NOT EXISTS (SELECT 1 FROM register_items r WHERE r.store_id = ?2 AND r.item_id = j.value))';
+  const linked = 'EXISTS (SELECT 1 FROM org_stores WHERE org_id = ?1 AND store_id = ?2)';
+  const [claim, now] = [crypto.randomUUID(), Date.now()];
+  const unclaimed = `told_at IS NULL AND (claim IS NULL OR claimed_at < ?4 - ${CLAIM_MS}) AND ${linked}`;
+  let counted: boolean | undefined;
+  let [firstTry, mailed] = [false, false];
+  try {
+    const [wrote, told, still] = await db.batch(
+      [
+        {
+          sql: `INSERT INTO to_confirm (org_id, store_id, items, version) SELECT ?1, ?2, ${open}, ?4 + 1 WHERE ${linked}
+                ON CONFLICT DO UPDATE SET items = excluded.items, version = excluded.version WHERE to_confirm.version = ?4`,
+          args: [org, store, ids, seen],
+        },
+        mail
+          ? { sql: `UPDATE to_confirm SET claim = ?3, claimed_at = ?4 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND ${unclaimed} RETURNING items`, args: [org, store, claim, now] }
+          : { sql: `UPDATE to_confirm SET told_at = ?3 WHERE org_id = ?1 AND store_id = ?2 AND items > 0 AND told_at IS NULL AND changes() > 0 AND ${linked}`, args: [org, store, now] },
+        { sql: `SELECT asked_at FROM to_confirm WHERE org_id = ?1 AND store_id = ?2 AND ${linked}`, args: [org, store] },
+      ],
+      'write',
+    );
+    counted = wrote.rowsAffected > 0 || !still.rows.length;
+    const items = Number(told.rows[0]?.items ?? 0);
+    if (!mail || !items) return counted;
+    const asked = still.rows[0]?.asked_at;
+    if (asked !== null && asked !== undefined && Number(asked) < now - RESEND_KEEPS_MS) {
+      await db.execute({ sql: 'UPDATE to_confirm SET told_at = ? WHERE org_id = ? AND store_id = ? AND claim = ?', args: [now, org, store, claim] });
+      return counted;
+    }
+    const [people, named] = await db.batch(
+      [
+        { sql: 'SELECT u.email FROM member m JOIN user u ON u.id = m.userId WHERE m.organizationId = ? ORDER BY u.email', args: [org] },
+        { sql: 'SELECT name FROM stores WHERE id = ?', args: [store] },
+      ],
+      'read',
+    );
+    const [to, name] = [people.rows.map((r) => String(r.email)), String(named.rows[0]?.name ?? '')];
+    if (!to.length || !name) throw new Error(`Nobody to tell that ${name || store} is synced`);
+    const ready = items === 1 ? '1 product is' : `${items} products are`;
+    firstTry = asked === null || asked === undefined;
+    const due = await db.execute({
+      sql: `UPDATE to_confirm SET asked_at = coalesce(asked_at, ?4) WHERE org_id = ?1 AND store_id = ?2 AND claim = ?3 AND items > 0 AND told_at IS NULL AND ${linked}`,
+      args: [org, store, claim, Date.now()],
+    });
+    if (!due.rowsAffected) throw new Error(`${name} changed before its ready email went out`);
+    mailed = true;
+    await mail(to, `${name} is synced`, `${name} is synced. ${ready} ready to confirm.\n\nOpen ${name} in Consign’s Stores tab to add them.`, `ready/${org}/${store}`);
+    await db.execute({ sql: 'UPDATE to_confirm SET told_at = ? WHERE org_id = ? AND store_id = ? AND claim = ?', args: [Date.now(), org, store, claim] });
+    return counted;
+  } catch (e) {
+    const refused = firstTry && (!mailed || e instanceof Refused);
+    await db
+      .execute({
+        sql: 'UPDATE to_confirm SET claim = iif(?1, claim, NULL), asked_at = iif(?2, NULL, asked_at) WHERE org_id = ?3 AND store_id = ?4 AND claim = ?5',
+        args: [e instanceof Refused, refused, org, store, claim],
+      })
+      .catch(() => undefined);
+    if (counted === undefined) throw e;
+    console.error('Telling', org, 'that', store, 'is synced failed:', e);
+    return counted;
+  }
+}
+
+const announce = (db: Client, server: Server, vendorsAt: InStatement) =>
+  server.later(async () => {
+    const found = await db.execute(vendorsAt).catch((e) => console.error('Finding stores to count products to confirm at failed:', e));
+    const recountLater = (org: string, store: string) => db.execute({ sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ? AND store_id = ?', args: [org, store] });
+    const vendors = [];
+    for (const r of found?.rows ?? []) {
+      const [org, store] = [String(r.org_id), String(r.store_id)];
+      const seen = await countVersion(db, org, store).catch((e) => console.error('Counting products to confirm at', store, 'failed:', e));
+      if (seen !== undefined) vendors.push({ org, store, seen });
+    }
+    const catalogs = new Map<string, ReturnType<typeof storeCatalog>>();
+    const read = (d: Client, store: string) => {
+      const kept = catalogs.get(store) ?? storeCatalog(d, store);
+      catalogs.set(store, kept);
+      return kept;
+    };
+    for (const { org, store, seen } of vendors) {
+      try {
+        if ((await recount(db, org, store, seen, server.mail, read)).state === 'unreadable') await recountLater(org, store);
+      } catch (e) {
+        console.error('Counting products to confirm at', store, 'failed:', e);
+        await recountLater(org, store).catch(() => undefined);
+      }
+    }
+  });
+async function recount(db: Client, org: string, store: string, seen: number, mail?: Mail, read = storeCatalog) {
+  for (let tries = 1; ; tries++) {
+    const m = await matched(db, org, store, read);
+    if (m.state === 'unreadable' || (await countToConfirm(db, org, store, m, seen, mail))) return m;
+    if (tries === 3) {
+      await db.execute({ sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ? AND store_id = ?', args: [org, store] });
+      return { state: 'unreadable', items: [], confirmed: new Map() };
+    }
+    [seen, read] = [await countVersion(db, org, store), storeCatalog];
+  }
+}
+const vendorsAtStore = (store: string): InStatement => ({ sql: 'SELECT org_id, store_id FROM org_stores WHERE store_id = ?', args: [store] });
+
 type Matched = { state: string; items: CatalogItem[]; confirmed: Map<string, string> };
-async function matched(db: Client, org: string, store: string): Promise<Matched> {
+async function matched(db: Client, org: string, store: string, read = storeCatalog): Promise<Matched> {
   if (!(await isChecked(db, org))) return { state: 'checking', items: [], confirmed: new Map() };
-  const catalog = await storeCatalog(db, store).catch(() => null);
+  const catalog = await read(db, store).catch(() => null);
   if (catalog === undefined) return { state: 'unsynced', items: [], confirmed: new Map() };
   if (catalog === null) return { state: 'unreadable', items: [], confirmed: new Map() };
   const names = await namesAt(db, org, store);
@@ -924,7 +1059,13 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
       return send({ ok: true, id: invite }, 201);
     }
     case 'DELETE :id stores :subId':
-      await db.execute({ sql: 'DELETE FROM org_stores WHERE org_id = ? AND store_id = ?', args: [id ?? '', subId ?? ''] });
+      await db.batch(
+        [
+          { sql: 'DELETE FROM org_stores WHERE org_id = ? AND store_id = ?', args: [id ?? '', subId ?? ''] },
+          { sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ? AND store_id = ?', args: [id ?? '', subId ?? ''] },
+        ],
+        'write',
+      );
       return send({ ok: true });
   }
   return send({ error: 'Not found.' }, 404);
@@ -1033,6 +1174,8 @@ export type Server = {
   teamCode?: string;
   // The one person who sees every store's Clover data (and, later, the admin screen).
   adminEmail?: string;
+  mail: Mail;
+  later: (task: () => Promise<void>) => void;
 };
 
 // Who sent a request: a session token from email sign-in, or the old team code. Both arrive as
@@ -1061,8 +1204,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   const path = url.pathname.replace(/^\/api(?=\/)/, '');
   if (path === '/health') return new Response('ok');
   const signing = server.auth.options.secret;
-  if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db, signing);
-  if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db, signing);
+  if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db, server);
+  if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db, server);
   if (req.method === 'POST' && path === '/square/webhook') return squareWebhook(req, db);
   if (req.method === 'POST' && path === '/clover/webhook') return cloverWebhook(req, db);
   if (req.method === 'POST' && (path === '/signup/code' || path === '/signup')) return signUp(req, path, db, server);
@@ -1268,8 +1411,15 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       });
       return send(rs.rows.map((r) => String(r.name)));
     }
-    case 'GET :list':
-      return send(await names(db, list === 'stores' ? 'stores' : 'products', old, org));
+    case 'GET :list': {
+      const rows = await names(db, list === 'stores' ? 'stores' : 'products', old, org);
+      if (list === 'stores' && rows.some((r) => r.toConfirm !== 0))
+        announce(db, server, {
+          sql: `SELECT l.org_id, l.store_id FROM org_stores l JOIN stores s ON s.id = l.store_id WHERE l.org_id = ?1 AND s.register IS NOT NULL AND ${toRecount(Date.now() - CLAIM_MS)}`,
+          args: [org],
+        });
+      return send(rows.map((r) => (r.toConfirm === null ? { ...r, toConfirm: 0 } : r)));
+    }
     // An add from a build already on a phone, which has no ID of its own: the next number.
     // Numbered above every number used, deleted ones too (`retired`): a tap still waiting for a deleted
     // store or product would otherwise land on the new one that took its number.
@@ -1308,10 +1458,19 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
             ? [
                 { sql: 'DELETE FROM org_stores WHERE org_id = ?1 AND store_id = ?2', args: [org, id] },
                 { sql: `DELETE FROM store_requests WHERE org_id = ?1 AND store_id = ?2 AND ${OPEN}`, args: [org, id] },
+                { sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ?1 AND store_id = ?2', args: [org, id] },
               ]
             : []),
           { sql: `DELETE FROM ${list} WHERE id = ?2${gone}`, args: [org, id] },
-          ...(list === 'products' ? [{ sql: 'DELETE FROM register_items WHERE org_id = ?1 AND product_id = ?2 AND NOT EXISTS (SELECT 1 FROM products WHERE id = ?2)', args: [org, id] }] : []),
+          ...(list === 'products'
+            ? [
+                {
+                  sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE store_id IN (SELECT store_id FROM register_items WHERE org_id = ?1 AND product_id = ?2) AND NOT EXISTS (SELECT 1 FROM products WHERE id = ?2)',
+                  args: [org, id],
+                },
+                { sql: 'DELETE FROM register_items WHERE org_id = ?1 AND product_id = ?2 AND NOT EXISTS (SELECT 1 FROM products WHERE id = ?2)', args: [org, id] },
+              ]
+            : []),
           // Keeps the highest number deleted, so an old build's add never takes it again.
           { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?2) ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },
           { sql: `DELETE FROM stock WHERE ${list === 'stores' ? 'store_id' : 'product_id'} = ?1 AND NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1)`, args: [id] },
@@ -1331,7 +1490,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     case 'GET :list/:id/matches': {
       if (list !== 'stores' || !isKey(id)) break;
       if (!(await db.execute({ sql: 'SELECT 1 FROM org_stores WHERE org_id = ? AND store_id = ?', args: [org, id] })).rows.length) return removed();
-      const m = await matched(db, org, id);
+      const m = await recount(db, org, id, await countVersion(db, org, id));
       const asked = (
         await db.execute({ sql: 'SELECT name, status FROM name_requests WHERE org_id = ? AND store_id = ? ORDER BY at DESC LIMIT 1', args: [org, id] })
       ).rows[0];
@@ -1393,6 +1552,10 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
           },
         );
       }
+      writes.push(
+        { sql: `UPDATE to_confirm SET items = max(0, items - ?2) WHERE org_id = ?3 AND store_id = ?1 AND ${linked}`, args: [id, picks.length, org] },
+        { sql: `UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id != ?3 AND store_id = ?1 AND ${linked}`, args: [id, picks.length, org] },
+      );
       const done = await db.batch(writes, 'write').then((rs) => rs.some((r) => r.rowsAffected > 0), () => null);
       if (done === false) return removed();
       return done ? send({ ok: true }) : send({ error: 'Someone confirmed some of these products already. The list is up to date now.' }, 409);
@@ -1430,9 +1593,28 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (rest.length || !isKey(key) || typeof approve !== 'boolean' || (kind !== 'check' && kind !== 'name')) return send({ error: INVALID }, 400);
       if (kind === 'check') {
         if (!approve) return send({ error: INVALID }, 400);
-        await db.execute({ sql: 'DELETE FROM name_checks WHERE org_id = ?', args: [key] });
+        const [checked] = await db.batch(
+          [
+            { sql: 'DELETE FROM name_checks WHERE org_id = ?', args: [key] },
+            { sql: 'UPDATE to_confirm SET items = NULL, version = version + 1 WHERE org_id = ?', args: [key] },
+          ],
+          'write',
+        );
+        if (checked.rowsAffected)
+          announce(db, server, { sql: 'SELECT l.org_id, l.store_id FROM org_stores l JOIN stores s ON s.id = l.store_id WHERE l.org_id = ? AND s.register IS NOT NULL', args: [key] });
       } else {
-        await db.execute({ sql: "UPDATE name_requests SET status = ? WHERE id = ? AND status = 'waiting'", args: [approve ? 'approved' : 'declined', key] });
+        const [answered] = await db.batch(
+          [
+            { sql: "UPDATE name_requests SET status = ? WHERE id = ? AND status = 'waiting'", args: [approve ? 'approved' : 'declined', key] },
+            {
+              sql: "UPDATE to_confirm SET items = NULL, version = version + 1 WHERE EXISTS (SELECT 1 FROM name_requests r WHERE r.id = ? AND r.status = 'approved' AND r.org_id = to_confirm.org_id AND r.store_id = to_confirm.store_id)",
+              args: [key],
+            },
+          ],
+          'write',
+        );
+        if (approve && answered.rowsAffected)
+          announce(db, server, { sql: 'SELECT l.org_id, l.store_id FROM name_requests r JOIN org_stores l ON l.org_id = r.org_id AND l.store_id = r.store_id WHERE r.id = ?', args: [key] });
       }
       return send({ ok: true });
     }
