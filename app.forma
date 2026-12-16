@@ -5,33 +5,33 @@ forma coffee
 theme
   // The app's tint. On Android it also seeds Material's whole scheme (bars, tab indicator, sheets,
   // dialogs, ripples) in place of the device's wallpaper palette.
-  AccentColor = #0f5e63  scheme=fixed
-  brand = #0f5e63  scheme=fixed
+  AccentColor = #035d70  scheme=fixed
+  brand = #035d70  scheme=fixed
   ink = #000000  scheme=fixed
-  ink.nav-dim = #5b6b6d  scheme=fixed
+  ink.nav-dim = #586b71  scheme=fixed
   ink.on-brand = #ffffff  scheme=fixed
   highlight = #f4a261  scheme=fixed
-  ink.on-highlight = #14282a  scheme=fixed
-  ink.strong = #14282a  scheme=fixed
-  ink.muted = #5b6b6d  scheme=fixed
-  ink.empty = #5b6b6d  scheme=fixed
+  ink.on-highlight = #122a31  scheme=fixed
+  ink.strong = #122a31  scheme=fixed
+  ink.muted = #586b71  scheme=fixed
+  ink.empty = #586b71  scheme=fixed
   surface = #ffffff  scheme=fixed
-  surface.header = #f6fafa  scheme=fixed
-  surface.tint = #eef6f6  scheme=fixed
-  surface.chip = #e3f1f1  scheme=fixed
-  line = #dce8e8  scheme=fixed
+  surface.header = #f5f9fa  scheme=fixed
+  surface.tint = #ecf5f7  scheme=fixed
+  surface.chip = #e0eff3  scheme=fixed
+  line = #d9e6ea  scheme=fixed
   out.ink = #b4382b  scheme=fixed
   out.fill = #fbe9e6  scheme=fixed
   low.ink = #8a5800  scheme=fixed
   low.fill = #fdf1d8  scheme=fixed
   ok.ink = #2f7a46  scheme=fixed
   ok.fill = #e3f4e8  scheme=fixed
-  idle.ink = #5b6b6d  scheme=fixed
-  idle.fill = #e3f1f1  scheme=fixed
+  idle.ink = #586b71  scheme=fixed
+  idle.fill = #e0eff3  scheme=fixed
   status.saved = #3d9a5b  scheme=fixed
   status.saving = #c8a24a  scheme=fixed
   // The store dropdown's shadow.
-  shadow = rgb(20 40 42 / 0.16)  scheme=fixed
+  shadow = rgb(18 42 49 / 0.16)  scheme=fixed
 
 // The Stores tab: SF Symbols' storefront on Apple, Material Symbols' (Apache 2.0) elsewhere.
 icons

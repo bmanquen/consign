@@ -1,32 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
     <mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
-      <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="40" stroke-linejoin="round">
-        <path d="M247 247 L687 247 L777 357 L337 357 Z"/>
-        <path d="M247 247 L337 357 L337 777 L247 667 Z"/>
+      <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="50" stroke-linejoin="round">
+        <path d="M245 235 L690 235 L775 355 L330 355 Z"/>
+        <path d="M245 235 L330 355 L330 770 L245 670 Z"/>
       </g>
-      <rect x="317" y="337" width="480" height="460" rx="40" fill="#FFFFFF"/>
-      <path d="M223 235 L337 377" stroke="#000000" stroke-width="16" stroke-linecap="round"/>
-      <path d="M337 377 L337 805" stroke="#000000" stroke-width="16"/>
-      <g fill="#000000" stroke="#000000" stroke-width="32" stroke-linejoin="round">
-        <path d="M325 343 L789 343 L801 383 L801 445 L361 445 L361 449 L325 409 Z"/>
-        <circle cx="434.3" cy="445" r="73.3"/>
-        <circle cx="581" cy="445" r="73.3"/>
-        <circle cx="727.7" cy="445" r="73.3"/>
+      <rect x="305" y="330" width="495" height="465" rx="30" fill="#FFFFFF"/>
+      <path d="M220 210 L305 330 L305 800" fill="none" stroke="#000000" stroke-width="14" stroke-linejoin="round"/>
+      <g fill="#000000" stroke="#000000" stroke-width="28" stroke-linejoin="round">
+        <path d="M350 338 L796 338 Q820 338 826 366 L834 420 L340 420 L322 372 Q318 340 350 338 Z"/>
+        <path d="M322 372 L344 418 L344 478 Q324 480 318 458 L316 392 Q316 376 322 372 Z"/>
+        <rect x="330" y="400" width="500" height="55"/>
+        <circle cx="412" cy="445" r="90"/>
+        <circle cx="574" cy="445" r="90"/>
+        <circle cx="736" cy="445" r="90"/>
       </g>
-      <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="8" stroke-linejoin="round">
-        <path d="M325 343 L789 343 L801 383 L801 445 L361 445 L361 449 L325 409 Z"/>
-        <circle cx="434.3" cy="445" r="73.3"/>
-        <circle cx="581" cy="445" r="73.3"/>
-        <circle cx="727.7" cy="445" r="73.3"/>
+      <g fill="#FFFFFF">
+        <path d="M350 338 L796 338 Q820 338 826 366 L834 420 L340 420 L322 372 Q318 340 350 338 Z"/>
+        <path d="M322 372 L344 418 L344 478 Q324 480 318 458 L316 392 Q316 376 322 372 Z"/>
+        <rect x="330" y="400" width="500" height="55"/>
+        <circle cx="412" cy="445" r="90"/>
+        <circle cx="574" cy="445" r="90"/>
+        <circle cx="736" cy="445" r="90"/>
       </g>
-      <path d="M325 343 L789 343 L801 383 L361 383 Z" fill="none" stroke="#000000" stroke-width="10" stroke-linejoin="round" transform="translate(0 0)"/>
-      <g stroke="#000000" stroke-width="16" stroke-linecap="round">
-        <path d="M478 524 L478 576"/>
-        <path d="M636 524 L636 576"/>
+      <g stroke="#000000" stroke-width="12" stroke-linecap="round">
+        <path d="M340 420 L834 420"/>
+        <path d="M493 430 L493 484"/>
+        <path d="M655 430 L655 484"/>
       </g>
-      <rect x="401" y="572" width="312" height="172" rx="26" fill="#000000"/>
-      <path d="M596.8 691.4 A52 52 0 1 1 596.8 624.6" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round"/>
+      <g fill="#000000">
+        <rect x="415" y="535" width="44" height="40"/>
+        <rect x="660" y="535" width="44" height="40"/>
+      </g>
+      <g fill="#FFFFFF">
+        <rect x="423" y="535" width="28" height="46" rx="12"/>
+        <rect x="668" y="535" width="28" height="46" rx="12"/>
+      </g>
+      <rect x="359" y="554" width="392" height="214" rx="36" fill="#000000"/>
+      <path d="M609.7 628 A63 63 0 1 0 609.7 690" fill="none" stroke="#FFFFFF" stroke-width="54" stroke-linecap="round"/>
     </mask>
   </defs>
   <rect width="1024" height="1024" fill="#FFFFFF" mask="url(#glyph)"/>

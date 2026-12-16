@@ -1,5 +1,5 @@
 {
-  "theme_color": "#f6fafa",
+  "theme_color": "#f5f9fa",
   "background_color": "#ffffff",
   "icons": [
     { "src": "assets/icon/icon-1024.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any maskable" },
