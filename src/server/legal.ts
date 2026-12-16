@@ -6,7 +6,7 @@ const page = (title: string, body: string) => () =>
   new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>${title} · Consign</title>
-<style>body{font:17px/1.55 system-ui,sans-serif;max-width:42rem;margin:2.5rem auto;padding:0 1.25rem;color:#2b2522}h1{font-size:1.8rem;margin-bottom:.2rem}h2{font-size:1.15rem;margin-top:1.8rem}.d{color:#6b625b;margin-top:0}a{color:#7a4a24}</style>
+<style>body{font:17px/1.55 system-ui,sans-serif;max-width:42rem;margin:2.5rem auto;padding:0 1.25rem;color:#14282a}h1{font-size:1.8rem;margin-bottom:.2rem}h2{font-size:1.15rem;margin-top:1.8rem}.d{color:#5b6b6d;margin-top:0}a{color:#0f5e63}</style>
 <h1>${title}</h1><p class="d">Consign, by Off By One LLC · Last updated ${UPDATED}</p>
 ${body}
 <h2>Contact</h2><p>Questions, or a request to see or delete your data: <a href="mailto:${CONTACT}">${CONTACT}</a>.</p>
