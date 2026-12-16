@@ -2428,6 +2428,40 @@ test('an email Resend refused is still sent once Resend takes it, even a day lat
   }
 });
 
+test('an email Resend refuses waits ten minutes before the Stores list tries it again', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
+  const catalog = globalThis.fetch;
+  let [asks, reads] = [0, 0];
+  globalThis.fetch = asFetch(async (url, init) => {
+    if (!url.startsWith('https://api.resend.com/')) {
+      reads++;
+      return catalog(url, init);
+    }
+    asks++;
+    return Response.json({ name: 'invalid_from_address' }, { status: 403 });
+  });
+  server.mail = resend('key', 'Consign <hi@example.com>');
+  try {
+    await toConfirm(farm);
+    await settled();
+    const [asked, read] = [asks, reads];
+    for (let polls = 0; polls < 3; polls++) {
+      await toConfirm(farm);
+      await settled();
+    }
+    expect([asks, reads]).toEqual([asked, read]);
+    setSystemTime(new Date(Date.now() + 11 * 60_000));
+    await toConfirm(farm);
+    await settled();
+    expect(asks).toBe(asked + 1);
+  } finally {
+    setSystemTime();
+    globalThis.fetch = catalog;
+    restore();
+  }
+});
+
 test('the Stores list counts what a vendor has to confirm while its email keeps failing', async () => {
   const farm = await vendorToken('farm', 'farm@example.com');
   const restore = await cloverStore(['farm'], [{ id: 'I1', name: 'Eggs', categories: ['farm'] }]);
@@ -2461,7 +2495,7 @@ test('an email claim that neither sent nor let go is tried again once it expires
     return batch(stmts, mode);
   };
   db.execute = async (stmt) => {
-    if (letGo && /SET (claim|told(_at)?) = NULL/.test(sqlOf(stmt))) {
+    if (letGo && /SET claim = (NULL|iif)/.test(sqlOf(stmt))) {
       letGo = false;
       throw new Error('database down');
     }

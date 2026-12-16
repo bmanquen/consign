@@ -891,7 +891,10 @@ async function countToConfirm(db: Client, org: string, store: string, m: Matched
   } catch (e) {
     const refused = firstTry && (!mailed || e instanceof Refused);
     await db
-      .execute({ sql: 'UPDATE to_confirm SET claim = NULL, asked_at = iif(?, NULL, asked_at) WHERE org_id = ? AND store_id = ? AND claim = ?', args: [refused, org, store, claim] })
+      .execute({
+        sql: 'UPDATE to_confirm SET claim = iif(?1, claim, NULL), asked_at = iif(?2, NULL, asked_at) WHERE org_id = ?3 AND store_id = ?4 AND claim = ?5',
+        args: [e instanceof Refused, refused, org, store, claim],
+      })
       .catch(() => undefined);
     if (counted === undefined) throw e;
     console.error('Telling', org, 'that', store, 'is synced failed:', e);
