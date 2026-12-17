@@ -93,7 +93,7 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who)
     const [cols, own, args] = list === 'products' ? [', org_id', ' AND org_id = ?3', [id, name, org]] : ['', '', [id, name]];
     const [res, linked] = await db.batch(
       [
-        { sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`, args },
+        { sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))${list === 'products' ? ' AND NOT EXISTS (SELECT 1 FROM sales WHERE product_id = ?1)' : ''}`, args },
         ...(list === 'stores'
           ? [
               { sql: LINK_NAMED, args: [org, name] },
@@ -110,7 +110,7 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who)
     const row = same.rows[0];
     // A resend of this add, not another row that happens to have its ID.
     if (row && String(row.id) === id) return String(row.name).toLowerCase() === name.toLowerCase() ? { r: 'applied' } : { r: 'refused', error: INVALID };
-    return { r: 'refused', error: taken(String(row?.name ?? name)) };
+    return { r: 'refused', error: row ? taken(String(row.name)) : REMOVED };
   }
   if (c.kind !== 'adjust') return { r: 'unknown' };
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
@@ -577,7 +577,7 @@ function salesWrites(store: string, sales: Sale[]): InStatement[] {
       return [
         { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ${delta}, ${now} WHERE ${when} AND ${once}`, args },
         { sql: `INSERT INTO stock SELECT ?1, product_id, max(0, delta) FROM stock_changes WHERE id = ?3 AND changes() > 0 ON CONFLICT DO UPDATE SET count = count + (SELECT delta FROM stock_changes WHERE id = ?3)`, args: [store, '', s.id] },
-        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, ''), coalesce((SELECT org_id FROM sales WHERE id = ?7), (SELECT org_id FROM products WHERE id = ${recorded})) WHERE ${sells(recorded)} OR EXISTS (SELECT 1 FROM sales WHERE id = ?7)`, args: [...args, s.cents] },
+        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, ''), CASE WHEN EXISTS (SELECT 1 FROM sales WHERE id = ?7) THEN (SELECT org_id FROM sales WHERE id = ?7) ELSE (SELECT org_id FROM products WHERE id = ${recorded}) END WHERE ${sells(recorded)} OR EXISTS (SELECT 1 FROM sales WHERE id = ?7)`, args: [...args, s.cents] },
       ];
     });
 }

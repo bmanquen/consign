@@ -3403,3 +3403,33 @@ test('a refund after its product was deleted and its ID reused stays with the ve
     globalThis.fetch = realFetch;
   }
 });
+
+test('a deleted product’s ID can’t be added again once a sale used it, and a refund of a sale with no known vendor reaches no one', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const after = '2026-07-01T12:00:00Z';
+  const line = { catalog_object_id: 'V1', quantity: '2' };
+  const orders: Record<string, unknown> = {
+    O1: { id: 'O1', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ ...line, uid: 'a', gross_sales_money: { amount: 600 } }] },
+    R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'O1', return_line_items: [{ ...line, uid: 'r', source_line_item_uid: 'a', gross_return_money: { amount: 600 } }] }] },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders);
+  try {
+    expect((await squareEvent('O1')).status).toBe(200);
+    await db.execute('DELETE FROM rate_limit');
+    await setPassword('farm@example.com');
+    const farm = await signIn('farm@example.com');
+    const bakery = await vendorToken('bakery', 'bakery@example.com');
+    await call('DELETE', '/products/p1', undefined, farm);
+    const added = await json('POST', '/changes', { changes: [{ id: 'p1', kind: 'add', list: 'products', name: 'Rye' }] }, bakery);
+    expect(added.results).toEqual([{ id: 'p1', ok: false, error: 'That product or store was removed. The list is up to date now.' }]);
+    expect((await db.execute("SELECT 1 FROM products WHERE id = 'p1'")).rows.length).toBe(0);
+    await db.batch(["UPDATE sales SET org_id = NULL", "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Rye', 'bakery')", "INSERT INTO org_stores VALUES ('bakery', '1')"], 'write');
+    expect((await squareEvent('R1')).status).toBe(200);
+    expect((await db.execute("SELECT org_id FROM sales WHERE id = 'sq:R1:r'")).rows.map((r) => r.org_id)).toEqual([null]);
+    const range = `from=${Date.parse('2026-06-01T00:00:00Z')}&to=${Date.parse('2026-08-01T00:00:00Z')}`;
+    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, units: 0, cents: 0 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
