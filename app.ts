@@ -133,8 +133,11 @@ const outbox = <T>(storage: Storage, work: (db: Awaited<ReturnType<Storage['sqli
     await db.close();
   }
 });
-const remember = (storage: Storage, key: string, value: unknown) =>
-  outbox(storage, (db) => db.execute('INSERT INTO seen VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]));
+let signOuts = 0;
+const remember = (storage: Storage, key: string, value: unknown, since = signOuts) =>
+  outbox(storage, async (db) => {
+    if (since === signOuts) await db.execute('INSERT INTO seen VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
+  });
 const recall = async <T>(storage: Storage, key: string): Promise<T | undefined> => {
   const rows = (await outbox(storage, (db) => db.query('SELECT value FROM seen WHERE key = ?', [key])))?.rows ?? [];
   return rows.length ? JSON.parse(String(rows[0][0])) : undefined;
@@ -144,11 +147,12 @@ const recall = async <T>(storage: Storage, key: string): Promise<T | undefined> 
 // signal gives up after 3 s and the copy shows, marked offline, instead of the screen waiting 10 s.
 // With nothing kept yet (first launch), the server must answer.
 async function fromDevice<T>(storage: Storage, key: string, fetchFresh: (timeout: number) => Promise<T | 'denied'>) {
+  const since = signOuts;
   const kept = await recall<T>(storage, key);
   try {
     const fresh = await fetchFresh(kept === undefined ? 10000 : 3000);
     if (fresh === 'denied') return 'denied' as const;
-    await remember(storage, key, fresh);
+    await remember(storage, key, fresh, since);
     return { value: fresh, offline: false };
   } catch (e) {
     if (!unreachable(e) || kept === undefined) throw e;
@@ -461,8 +465,9 @@ const sources: Sources = {
     }),
   // Sends what's waiting, when the connection comes back and in a background wake.
   sendWaiting: async ([code], _kept, storage) => {
+    const since = signOuts;
     const refused = code === '' ? '' : await serial(() => flush(storage, code)).catch(() => '');
-    if (refused) await remember(storage, 'dropped', refused);
+    if (refused) await remember(storage, 'dropped', refused, since);
     return { ok: true, error: '' };
   },
   // A +/−, or a typed count as its difference from the count shown (app.contract's saveCount), so taps
@@ -472,9 +477,9 @@ const sources: Sources = {
   // The new store or product's ID is a UUID made here, which the server keeps.
   addName: async ([code, list, name], _kept, storage) => {
     if (!isList(list)) return { ok: false, error: 'Invalid list.' };
-    const id = crypto.randomUUID();
+    const [id, since] = [crypto.randomUUID(), signOuts];
     // A new store's stock, until the server sends it: every product, at 0.
-    if (list === 'stores') await remember(storage, `stock:${id}`, ((await recall<Item[]>(storage, 'products')) ?? []).map((p) => ({ id: p.id, name: p.name, count: 0 })));
+    if (list === 'stores') await remember(storage, `stock:${id}`, ((await recall<Item[]>(storage, 'products')) ?? []).map((p) => ({ id: p.id, name: p.name, count: 0 })), since);
     return save(storage, code, { id, kind: 'add', list, name }, () => post(code, `/${list}`, { name }));
   },
   // Sent after what's waiting, so a store or product added here is on the server before it's deleted.
@@ -486,6 +491,7 @@ const sources: Sources = {
   // Sign-out: the session ends on the server (best effort: offline, it still ends here), and this device
   // keeps nothing of the business's, neither its lists nor its waiting changes.
   clearDevice: async ([code], _kept, storage) => {
+    signOuts++;
     await post(code, '/auth/sign-out', {});
     await outbox(storage, (db) => db.transaction([{ sql: 'DELETE FROM pending' }, { sql: 'DELETE FROM seen' }]));
     return { ok: true, error: '' };
