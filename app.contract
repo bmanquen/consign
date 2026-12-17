@@ -13,6 +13,7 @@ routes nav
   tab stores "/stores"
     add "/add"
     store "/store/:id"
+  tab sales "/sales"
   tab account "/account"
     queue "/queue"
     businesses "/businesses"
@@ -33,6 +34,26 @@ keyframes fadeIn
 
 keyframes toastIn
   from opacity=0 translate="0px 16px"
+
+shape Time
+  epochAtZero: number
+  utcOffset: number
+
+shape Sale
+  id: string
+  at: number
+  store: string
+  product: string
+  units: number
+  cents: number
+
+shape Sales
+  from: string
+  to: string
+  sales: Sale[]
+  count: number
+  units: number
+  cents: number
 
 shape Media
   prefersReducedMotion: bool
@@ -187,8 +208,10 @@ shape Session
 fn replyError(r: option<Reply>): string = match r { case some(x) => x.error, case none => "" }
 fn registerLabel(r: string): string = r == "square" ? "Square" : r == "clover" ? "Clover" : r == "lightspeed" ? "Lightspeed" : r == "other" ? "Another point of sale" : "Point of sale not known"
 fn requestHint(s: string): string = s == "link_sent" ? "Waiting for the owner to approve" : s == "connected" ? "In your stores" : s == "manual" ? "In your stores, counted by hand" : s == "declined" ? "" : "We’ll contact the owner"
-fn tabLabel(t: string): string = t == "stock" ? "Stock" : t == "products" ? "Products" : t == "account" ? "Account" : "Stores"
-fn tabSymbol(t: string): string = t == "stock" ? "symbol:package" : t == "products" ? "symbol:list" : t == "account" ? "symbol:person" : "symbol:icon.storefront"
+fn tabLabel(t: string): string = t == "stock" ? "Stock" : t == "products" ? "Products" : t == "sales" ? "Sales" : t == "account" ? "Account" : "Stores"
+fn tabSymbol(t: string): string = t == "stock" ? "symbol:package" : t == "products" ? "symbol:list" : t == "sales" ? "symbol:chart" : t == "account" ? "symbol:person" : "symbol:icon.storefront"
+fn money(cents: number): string = formatNumber(cents / 100, "currency", "USD")
+fn unitsLabel(n: number): string = n == 1 ? "1 unit" : n == -1 ? "1 refunded" : n < 0 ? `${-n} refunded` : `${n} units`
 fn statusTone(s: string): string = s == "declined" ? "out" : s == "requested" or s == "link_sent" ? "low" : "ok"
 fn storeLabel(s: Item): string = s.toConfirm > 0 ? `${s.toConfirm} to confirm` : s.status == "synced" ? "Synced" : s.status == "pending" ? "Sync pending" : "Unsynced"
 fn storeTone(s: Item): string = s.toConfirm > 0 or s.status == "pending" ? "low" : s.status == "synced" ? "ok" : "idle"
@@ -268,7 +291,17 @@ component App
   state matchSkipped: Choice[] = []
   state matchSent: string[] = []
   state theirName = ""
+  state salesFrom = ""
+  state salesTo = ""
+  state clockAt = 0
   resource media = exactViewport() as shape Media
+  resource time = exactTime() as shape Time
+  derive today = formatDate(time.epochAtZero + clockAt, time.utcOffset, "iso")
+  derive fromDay = salesFrom != "" ? salesFrom : `${today.slice(0, 8)}01`
+  derive toDay = salesTo != "" ? salesTo : today
+  derive badRange = fromDay > toDay
+  resource sales = loadSales(code, fromDay, toDay) when nav.tab == "sales" as shape Sales else empty()
+  derive salesReady = sales.from == fromDay and sales.to == toDay and not badRange
   resource host = whichHost() as shape Host else empty()
   resource role = loadRole(code) as shape Role else empty()
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
@@ -388,6 +421,8 @@ component App
   derive askCanSend = askStore.trim() != "" and (askConnected or (askOwner.trim() != "" and (askEmail.trim() != "" or askPhone.trim() != "")))
 
   action pull
+    clockAt = performanceNow()
+    refresh sales
     refresh role
     refresh orgList
     refresh myRequests
@@ -543,6 +578,10 @@ component App
   action copyLink(url: string)
     send copied = copyText(url)
     copiedLink = url
+  action setSalesFrom(v: string)
+    salesFrom = v
+  action setSalesTo(v: string)
+    salesTo = v
   action tab(name: string)
     nav = select(nav, name)
   action follow(url: string)
@@ -1125,6 +1164,46 @@ component App
                             animation=(media.prefersReducedMotion ? "fadeIn 200ms ease-out" : "toastIn 200ms cubic-bezier(0.23, 1, 0.32, 1)")
                             text `${undoName} set to ${undoCount}` font="-exact-subheadline" flex=1 min-width=0 line-clamp=2
                             BrandButton(label="Undo", name="Undo", kind="quiet", wide=false, disabled=false, press=undo, id="undo")
+                    else if t.name == "sales"
+                      list appearance="auto" listStyle="plain" flex=(salesReady and sales.count == 0 ? "0 0 auto" : "1 1 0px") min-height=0 testId="sales-home"
+                        section
+                          row
+                            text "From" flex=1
+                            input type="date" value=fromDay max=toDay change=setSalesFrom aria-label="From" testId="sales-from"
+                          row
+                            text "To" flex=1
+                            input type="date" value=toDay min=fromDay max=today change=setSalesTo aria-label="To" testId="sales-to"
+                          footer
+                            text (badRange ? "Pick a From date on or before the To date." : failed(sales) ? "Can’t load your sales right now. Trying again every 10 seconds." : "") role="alert" testId="sales-note"
+                        if salesReady and sales.count > 0
+                          section testId="sales-totals"
+                            row gap=16 align-items="flex-start"
+                              column flex=1 min-width=0 gap=2
+                                text "Sales" font="-exact-footnote" color="-exact-secondary-label"
+                                text money(sales.cents) font="-exact-title1" font-weight=700 color="ink.strong" font-variant-numeric="tabular-nums" overflow-wrap="break-word" testId="sales-total"
+                              column flex=1 min-width=0 gap=2
+                                text "Units" font="-exact-footnote" color="-exact-secondary-label"
+                                text `${sales.units}` font="-exact-title1" font-weight=700 color="ink.strong" font-variant-numeric="tabular-nums" testId="sales-units"
+                            footer
+                              text (sales.count > sales.sales.length ? `After refunds. Showing the newest ${sales.sales.length} of ${sales.count} sales; pick fewer days to see the rest.` : "After refunds.") testId="sales-footnote"
+                          section
+                            header
+                              text (sales.count == 1 ? "1 Sale" : `${sales.count} Sales`)
+                            for s in sales.sales key=s.id
+                              row testId=`sale-${s.id}` gap=12 align-items="center"
+                                column flex=1 min-width=0 gap=2
+                                  text s.product overflow-wrap="break-word"
+                                  text `${s.store == "" ? "A removed store" : s.store} · ${formatDate(s.at, time.utcOffset, "medium")}` font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word"
+                                column flex-shrink=0 align-items="flex-end" gap=2
+                                  text money(s.cents) font-variant-numeric="tabular-nums"
+                                  text unitsLabel(s.units) font="-exact-footnote" color=(s.units < 0 ? "low.ink" : "-exact-secondary-label")
+                        else if not salesReady and not badRange and not failed(sales)
+                          section
+                            row justify-content="center"
+                              progress aria-label="Loading" testId="sales-loading"
+                      if salesReady and sales.count == 0
+                        column testId="sales-empty" flex=1 min-height=0 display="flex" flex-direction="column"
+                          EmptyState(symbol="symbol:chart", title="No Sales in These Dates", message="Sales of your products at synced stores show up here as the store rings them up.")
                     else if t.name == "account"
                       list appearance="auto" listStyle="plain" flex=1 min-height=0 testId="account-home"
                         if role.admin

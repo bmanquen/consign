@@ -67,6 +67,13 @@ async function names(code: string, list: List, storage: Storage): Promise<Result
   return { code, denied: false, items: list === 'stores' ? await withWaitingTotals(storage, waiting, items) : items, offline: got.offline };
 }
 
+const localDay = (key: string, after = 0) => {
+  const [y, m, d] = (/^(\d{4})-(\d{2})-(\d{2})$/.exec(key) ?? []).slice(1).map(Number);
+  if (y === undefined || m === undefined || d === undefined) return undefined;
+  const day = new Date(y, m - 1, d);
+  return day.getFullYear() === y && day.getMonth() === m - 1 && day.getDate() === d ? new Date(y, m - 1, d + after).getTime() : undefined;
+};
+
 type List = 'products' | 'stores';
 const isList = (list: string): list is List => list === 'products' || list === 'stores';
 
@@ -408,6 +415,32 @@ const sources: Sources = {
       })),
       asked: { name: text(asked, 'name'), status: text(asked, 'status') },
       counts: (Array.isArray(counts) ? counts : []).map((c) => ({ key: text(c, 'productId'), value: text(c, 'count') })),
+    };
+  },
+  loadSales: async ([code, from, to]) => {
+    const none = { from, to, sales: [], count: 0, units: 0, cents: 0 };
+    const [start, end] = [localDay(from), localDay(to, 1)];
+    if (code === '' || start === undefined || end === undefined || start >= end) return none;
+    const res = await request(code, `/sales?from=${start}&to=${end}`);
+    if (res.status === 401) return none;
+    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+    const body: unknown = await res.json();
+    const sales = field(body, 'sales');
+    const num = (v: unknown, key: string) => Number(field(v, key) ?? 0);
+    return {
+      from,
+      to,
+      sales: (Array.isArray(sales) ? sales : []).map((s) => ({
+        id: String(field(s, 'id') ?? ''),
+        at: num(s, 'at'),
+        store: String(field(s, 'store') ?? ''),
+        product: String(field(s, 'product') ?? ''),
+        units: num(s, 'units'),
+        cents: num(s, 'cents'),
+      })),
+      count: num(body, 'count'),
+      units: num(body, 'units'),
+      cents: num(body, 'cents'),
     };
   },
   loadNames: async ([code]) => {

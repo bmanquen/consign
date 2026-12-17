@@ -8,6 +8,7 @@ import { OFF_BY_ONE } from './db';
 import { seal, tokenEncryptionKey, unseal } from './tokens';
 
 const MAX_COUNT = 1_000_000;
+const SALES_SHOWN = 500;
 const MAX_NAME = 100;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
 const LOW = 3;
@@ -1262,6 +1263,28 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     }
     case 'GET me':
       return send({ admin: who.admin });
+    case 'GET sales': {
+      const [from, to] = [url.searchParams.get('from'), url.searchParams.get('to')].map(Number);
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) return send({ error: INVALID }, 400);
+      const mine = "FROM sales s JOIN products p ON p.id = s.product_id AND p.org_id = ?1 WHERE s.at >= ?2 AND s.at < ?3 AND instr(s.id, ':cancel:') = 0";
+      const [rows, totals] = await db.batch(
+        [
+          {
+            sql: `SELECT s.id, s.at, s.quantity, s.price_cents, p.name AS product, coalesce((SELECT name FROM stores WHERE id = s.store_id), '') AS store ${mine} ORDER BY s.at DESC, s.id DESC LIMIT ${SALES_SHOWN}`,
+            args: [org, from, to],
+          },
+          { sql: `SELECT count(*) AS n, coalesce(sum(s.quantity), 0) AS units, coalesce(sum(s.price_cents), 0) AS cents ${mine}`, args: [org, from, to] },
+        ],
+        'read',
+      );
+      const sum = totals.rows[0];
+      return send({
+        sales: rows.rows.map((r) => ({ id: String(r.id), at: Number(r.at), store: String(r.store), product: String(r.product), units: Number(r.quantity), cents: Number(r.price_cents) })),
+        count: Number(sum?.n ?? 0),
+        units: Number(sum?.units ?? 0),
+        cents: Number(sum?.cents ?? 0),
+      });
+    }
     case 'GET requests': {
       const rs = await db.execute({
         sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, reason, store_id, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',

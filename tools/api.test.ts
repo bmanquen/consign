@@ -3300,3 +3300,49 @@ test('a Clover order that changes while it is read is read again on Clover’s r
     globalThis.fetch = realFetch;
   }
 });
+
+test('a vendor’s sales report shows only its own sales in the range, and leaves cancellations out of the totals', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  await addStore('Co-op');
+  const [from, to] = [Date.parse('2026-07-01T05:00:00Z'), Date.parse('2026-07-08T05:00:00Z')];
+  const sale = (id: string, product: string, qty: number, cents: number, at: number, store = '1', of: string | null = null) => ({
+    sql: 'INSERT INTO sales VALUES (?, ?, ?, ?, ?, ?, ?)',
+    args: [id, store, product, qty, cents, at, of],
+  });
+  await db.batch(
+    [
+      "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Eggs', 'farm'), ('p2', 'Bread', 'bakery')",
+      sale('cl:EDGE:l1', 'p1', 1, 450, from),
+      sale('sq:O1:a', 'p1', 2, 600, from + 3_600_000),
+      sale('sq:O2:a', 'p1', 3, 900, from + 7_200_000),
+      sale('sq:O2:a:cancel:f1', 'p1', -3, -900, from + 10_800_000, '1', 'sq:O2:a'),
+      sale('sq:R2:r', 'p1', -3, -900, from + 10_800_000, '1', 'sq:O2:a'),
+      sale('sq:R1:r', 'p1', -1, -300, from + 14_400_000, '1', 'sq:O1:a'),
+      sale('sq:GONE:a', 'p1', 1, 300, from + 18_000_000, 'gone'),
+      sale('cl:BREAD:l1', 'p2', 5, 2500, from + 3_600_000),
+      sale('cl:BEFORE:l1', 'p1', 7, 2100, from - 1),
+      sale('cl:AFTER:l1', 'p1', 7, 2100, to),
+    ],
+    'write',
+  );
+  const report = (code: string, range = `from=${from}&to=${to}`) => json('GET', `/sales?${range}`, undefined, code);
+  expect(await report(farm)).toEqual({
+    sales: [
+      { id: 'sq:GONE:a', at: from + 18_000_000, store: '', product: 'Eggs', units: 1, cents: 300 },
+      { id: 'sq:R1:r', at: from + 14_400_000, store: 'Co-op', product: 'Eggs', units: -1, cents: -300 },
+      { id: 'sq:R2:r', at: from + 10_800_000, store: 'Co-op', product: 'Eggs', units: -3, cents: -900 },
+      { id: 'sq:O2:a', at: from + 7_200_000, store: 'Co-op', product: 'Eggs', units: 3, cents: 900 },
+      { id: 'sq:O1:a', at: from + 3_600_000, store: 'Co-op', product: 'Eggs', units: 2, cents: 600 },
+      { id: 'cl:EDGE:l1', at: from, store: 'Co-op', product: 'Eggs', units: 1, cents: 450 },
+    ],
+    count: 6,
+    units: 3,
+    cents: 1050,
+  });
+  expect(await report(bakery)).toEqual({ sales: [{ id: 'cl:BREAD:l1', at: from + 3_600_000, store: 'Co-op', product: 'Bread', units: 5, cents: 2500 }], count: 1, units: 5, cents: 2500 });
+  expect(await report(await admin())).toEqual({ sales: [], count: 0, units: 0, cents: 0 });
+  for (const range of [`from=${to}&to=${from}`, `from=${from}&to=${from}`, `from=${from}`, 'from=a&to=b', `from=${from}.5&to=${to}`])
+    expect((await call('GET', `/sales?${range}`, undefined, farm)).status).toBe(400);
+  expect((await call('GET', `/sales?from=${from}&to=${to}`, undefined, '')).status).toBe(401);
+});

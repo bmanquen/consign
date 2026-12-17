@@ -624,7 +624,7 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "add-org"
   clock data
   expect state newOrg == ""
-  expect state orgList.orgs.length == 2
+  expect state orgList.orgs.length == 3
   type "email-Farm" "jo@farm.example"
   tap "owner-Farm"
   tap "add-person-Farm"
@@ -980,3 +980,68 @@ test "a synced store's products are checked off and added with what's on the she
   expect state stock.lines.0.name == "Cold Brew"
   expect state stock.lines.1.name == "House Blend"
   expect state stock.lines.1.count == 12
+
+test "a vendor sees its own sales in the dates it picks, with totals after refunds"
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect state fromDay == "2026-03-01"
+  expect state toDay == "2026-03-15"
+  expect text "sales-total" == "$35.00"
+  expect text "sales-units" == "3"
+  expect state sales.count == 4
+  expect state sales.sales.0.id == "sq:REFUND:r"
+  expect state sales.sales.3.id == "cl:FIRST:l1"
+  expect tree has "sale-sq:REFUND:r"
+  expect tree missing "sale-sq:PICKUP:a:cancel:f1"
+  expect tree missing "sale-cl:BEFORE:l1"
+  type "sales-from" "2026-02-01"
+  type "sales-to" "2026-02-28"
+  clock data
+  clock settle
+  expect state sales.count == 1
+  expect text "sales-total" == "$36.00"
+  expect tree has "sale-cl:BEFORE:l1"
+  type "sales-to" "2026-03-09"
+  type "sales-from" "2026-03-02"
+  clock data
+  clock settle
+  expect tree has "sales-empty"
+  expect tree missing "sales-totals"
+
+test "a From date after the To date says so instead of loading" on web
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  type "sales-from" "2026-03-14"
+  type "sales-to" "2026-03-10"
+  clock settle
+  expect text "sales-note" == "Pick a From date on or before the To date."
+  expect tree missing "sales-totals"
+  expect tree missing "sales-empty"
+
+test "the admin's business sees none of another business's sales"
+  epoch "2026-03-15T18:00:00Z"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect state sales.count == 0
+  expect tree missing "sales-totals"
