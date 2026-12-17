@@ -1,4 +1,3 @@
-// /privacy, /terms and /support: plain pages outside the Exact app, linked from Clover's (and later Square's) app review.
 const UPDATED = 'December 17, 2026';
 const CONTACT = 'brenden@offbyonelabs.dev';
 const MAIL = `<a href="mailto:${CONTACT}">${CONTACT}</a>`;
@@ -19,25 +18,26 @@ export const privacy = page(
   `<p>Consign helps vendors who sell through consignment stores keep track of their stock at each store and the sales those stores make. This policy says what Consign keeps, why, and who sees it.</p>
 <h2>What Consign keeps</h2>
 <ul>
-<li><b>Your account:</b> your email address, your password (kept only as a one-way hash, never as you typed it), the business you belong to and your role in it. When you sign in, your device keeps a session token so you stay signed in; Consign keeps that session with the IP address and browser or device type it came from.</li>
+<li><b>Your account:</b> your email address, your password (kept only as a one-way hash, never as you typed it), the business you belong to and your role in it. When you sign in, your device keeps a session token so you stay signed in; Consign keeps that session with the IP address and browser or device type it came from. The app also keeps a copy of your business's products, stores and counts on your device, with any changes made offline until they're sent; signing out clears it.</li>
 <li><b>Sign-in codes:</b> when you create an account, join a business or forget your password, Consign emails you a 6-digit code. It keeps the code only as a hash, and the code works once, for 10 minutes.</li>
 <li><b>Your business:</b> its name, the email addresses of the people in it, and what they enter: products, stores, stock counts with when they changed, and the names stores use for your business.</li>
 <li><b>Store requests:</b> when you ask Consign to sync a store, the store's name and the owner's name, email address or phone number you enter, so we can reach the owner.</li>
-<li><b>Store connections (Clover, Square):</b> when a store owner approves Consign, it keeps the store's merchant ID and the access and refresh tokens Clover or Square issue, encrypted. With them Consign can <b>read</b>:
+<li><b>Store connections (Clover, Square):</b> when a store owner approves Consign, it keeps the store's merchant ID (and, for Square, its location) and the access and refresh tokens Clover or Square issue, encrypted. With them Consign can <b>read</b>:
 <ul>
 <li>from Clover: the store's merchant details, items, categories, orders, and payments and refunds;</li>
 <li>from Square: the store's merchant profile and locations, items, inventory and orders, including their payments and returns.</li>
 </ul>
 Clover and Square tell Consign when an order changes. Consign then reads that order, checks it was paid (or refunded), and lowers (or raises) your stock for the items you sell there.</li>
-<li><b>Sales:</b> for items matched to your products only, the quantity, price and time of each sale, return and refund.</li>
+<li><b>Sales:</b> for items matched to your products only, the quantity, price and time of each sale, return and refund. For other orders at a synced store, Consign keeps only the order's ID and when it last changed, so it handles each change once.</li>
 <li><b>Rate limits:</b> the IP address of recent sign-in and sign-up tries, so no one can guess passwords or ask for codes in a loop.</li>
 </ul>
 <h2>Emails</h2>
 <p>Consign sends two kinds of email, through Resend: the 6-digit codes above, and a note to the people in your business when a store is synced and your products there are ready to confirm. No newsletters or marketing.</p>
 <h2>Who sees what</h2>
 <ul>
-<li>People in your business see its products, stores, stock counts, store requests and sales.</li>
-<li>At a synced store, your business sees only the store's items in the category with your business's name (or another name for you that we approved), and sales of the items you confirmed as yours. You never see other vendors' items, counts or sales, and they never see yours.</li>
+<li>People in your business see its products, stores, stock counts and store requests.</li>
+<li>At a synced store, your business sees only the store's items in the category with your business's name (or another name for you that we approved). Sales of the items you confirm as yours lower your counts there. You never see other vendors' items or counts, and they never see yours.</li>
+<li>Store names, and whether a store is synced, are shared across Consign so each business can find the stores it sells at. The owner details you enter in a store request are seen only by your business and the admin.</li>
 <li>Brenden at Off By One runs Consign and is its admin. He approves business names, answers store requests, sends store owners their approve links, and can see every business, the people in it, and a synced store's items and sales, to set stores up and help when something looks wrong.</li>
 </ul>
 <h2>What Consign doesn't do</h2>
