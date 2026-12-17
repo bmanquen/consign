@@ -1009,6 +1009,7 @@ test "a vendor sees its own sales in the dates it picks, with totals after refun
   expect state sales.count == 1
   expect text "sales-total" == "$36.00"
   expect tree has "sale-cl:BEFORE:l1"
+  expect state sales.sales.0.day == "2026-02-28"
   type "sales-to" "2026-03-09"
   type "sales-from" "2026-03-02"
   clock data
@@ -1045,3 +1046,33 @@ test "the admin's business sees none of another business's sales"
   clock settle
   expect state sales.count == 0
   expect tree missing "sales-totals"
+
+test "after switching accounts, Sales never shows the last account's sales"
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect text "sales-total" == "$35.00"
+  tap "tab-account"
+  clock settle
+  tap "sign-out"
+  clock settle
+  tap "sign-out-confirm"
+  clock data
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  fail fetch "http://127.0.0.1:8787/sales"
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect tree missing "sales-totals"
+  expect text "sales-note" == "Can’t load your sales right now. Trying again every 10 seconds."

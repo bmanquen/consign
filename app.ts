@@ -74,6 +74,11 @@ const localDay = (key: string, after = 0) => {
   return day.getFullYear() === y && day.getMonth() === m - 1 && day.getDate() === d ? new Date(y, m - 1, d + after).getTime() : undefined;
 };
 
+const dayKey = (at: number) => {
+  const d = new Date(at);
+  return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 type List = 'products' | 'stores';
 const isList = (list: string): list is List => list === 'products' || list === 'stores';
 
@@ -418,7 +423,7 @@ const sources: Sources = {
     };
   },
   loadSales: async ([code, from, to]) => {
-    const none = { from, to, sales: [], count: 0, units: 0, cents: 0 };
+    const none = { sales: [], count: 0, units: 0, cents: 0 };
     const [start, end] = [localDay(from), localDay(to, 1)];
     if (code === '' || start === undefined || end === undefined || start >= end) return none;
     const res = await request(code, `/sales?from=${start}&to=${end}`);
@@ -428,11 +433,9 @@ const sources: Sources = {
     const sales = field(body, 'sales');
     const num = (v: unknown, key: string) => Number(field(v, key) ?? 0);
     return {
-      from,
-      to,
       sales: (Array.isArray(sales) ? sales : []).map((s) => ({
         id: String(field(s, 'id') ?? ''),
-        at: num(s, 'at'),
+        day: dayKey(num(s, 'at')),
         store: String(field(s, 'store') ?? ''),
         product: String(field(s, 'product') ?? ''),
         units: num(s, 'units'),

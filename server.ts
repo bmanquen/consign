@@ -52,7 +52,7 @@ if (test) {
   const key = process.env.TOKEN_ENCRYPTION_KEY ?? '';
   const now = new Date().toISOString();
   const sale = (id: string, product: string, qty: number, cents: number, at: string, of: string | null = null) => ({
-    sql: "INSERT OR IGNORE INTO sales VALUES (?, 'test-market', ?, ?, ?, ?, ?)",
+    sql: "INSERT OR IGNORE INTO sales VALUES (?, 'test-market', ?, ?, ?, ?, ?, 'valley')",
     args: [id, product, qty, cents, Date.parse(at), of],
   });
   await db.batch(

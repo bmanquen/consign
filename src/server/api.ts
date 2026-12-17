@@ -577,7 +577,7 @@ function salesWrites(store: string, sales: Sale[]): InStatement[] {
       return [
         { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ${delta}, ${now} WHERE ${when} AND ${once}`, args },
         { sql: `INSERT INTO stock SELECT ?1, product_id, max(0, delta) FROM stock_changes WHERE id = ?3 AND changes() > 0 ON CONFLICT DO UPDATE SET count = count + (SELECT delta FROM stock_changes WHERE id = ?3)`, args: [store, '', s.id] },
-        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, '') WHERE ${sells(recorded)}`, args: [...args, s.cents] },
+        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, ''), (SELECT org_id FROM products WHERE id = ${recorded}) WHERE ${sells(recorded)}`, args: [...args, s.cents] },
       ];
     });
 }
@@ -1264,13 +1264,13 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     case 'GET me':
       return send({ admin: who.admin });
     case 'GET sales': {
-      const [from, to] = [url.searchParams.get('from'), url.searchParams.get('to')].map(Number);
+      const [from, to] = ['from', 'to'].map((k) => Number(url.searchParams.get(k) || NaN));
       if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) return send({ error: INVALID }, 400);
-      const mine = "FROM sales s JOIN products p ON p.id = s.product_id AND p.org_id = ?1 WHERE s.at >= ?2 AND s.at < ?3 AND instr(s.id, ':cancel:') = 0";
+      const mine = "FROM sales s LEFT JOIN products p ON p.id = s.product_id AND p.org_id = s.org_id WHERE s.org_id = ?1 AND s.at >= ?2 AND s.at < ?3 AND instr(s.id, ':cancel:') = 0";
       const [rows, totals] = await db.batch(
         [
           {
-            sql: `SELECT s.id, s.at, s.quantity, s.price_cents, p.name AS product, coalesce((SELECT name FROM stores WHERE id = s.store_id), '') AS store ${mine} ORDER BY s.at DESC, s.id DESC LIMIT ${SALES_SHOWN}`,
+            sql: `SELECT s.id, s.at, s.quantity, s.price_cents, coalesce(p.name, '') AS product, coalesce((SELECT name FROM stores WHERE id = s.store_id), '') AS store ${mine} ORDER BY s.at DESC, s.id DESC LIMIT ${SALES_SHOWN}`,
             args: [org, from, to],
           },
           { sql: `SELECT count(*) AS n, coalesce(sum(s.quantity), 0) AS units, coalesce(sum(s.price_cents), 0) AS cents ${mine}`, args: [org, from, to] },

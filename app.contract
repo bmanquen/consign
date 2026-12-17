@@ -41,15 +41,13 @@ shape Time
 
 shape Sale
   id: string
-  at: number
+  day: string
   store: string
   product: string
   units: number
   cents: number
 
 shape Sales
-  from: string
-  to: string
   sales: Sale[]
   count: number
   units: number
@@ -301,7 +299,7 @@ component App
   derive toDay = salesTo != "" ? salesTo : today
   derive badRange = fromDay > toDay
   resource sales = loadSales(code, fromDay, toDay) when nav.tab == "sales" as shape Sales else empty()
-  derive salesReady = sales.from == fromDay and sales.to == toDay and not badRange
+  derive salesReady = current(sales) and not badRange
   resource host = whichHost() as shape Host else empty()
   resource role = loadRole(code) as shape Role else empty()
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
@@ -1192,8 +1190,8 @@ component App
                             for s in sales.sales key=s.id
                               row testId=`sale-${s.id}` gap=12 align-items="center"
                                 column flex=1 min-width=0 gap=2
-                                  text s.product overflow-wrap="break-word"
-                                  text `${s.store == "" ? "A removed store" : s.store} · ${formatDate(s.at, time.utcOffset, "medium")}` font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word"
+                                  text (s.product == "" ? "A removed product" : s.product) overflow-wrap="break-word"
+                                  text `${s.store == "" ? "A removed store" : s.store} · ${formatDate(s.day, 0, "medium")}` font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word"
                                 column flex-shrink=0 align-items="flex-end" gap=2
                                   text money(s.cents) font-variant-numeric="tabular-nums"
                                   text unitsLabel(s.units) font="-exact-footnote" color=(s.units < 0 ? "low.ink" : "-exact-secondary-label")

@@ -2857,6 +2857,7 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     expect(await shelf()).toBe(0);
     expect((await squareEvent('DOWN')).status).toBe(500);
     expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300], ['sq:SWAP:n', 1, 300], ['sq:SWAP:r', -1, -300]]);
+    expect((await db.execute('SELECT DISTINCT org_id FROM sales')).rows.map((r) => r.org_id)).toEqual(['farm']);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -3232,6 +3233,7 @@ test('a voided Clover payment gives its count back, paying again lowers it again
     expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
     expect(await shelf()).toBe(3);
     expect(await salesRows()).toEqual([['cl:P:h1', 1, 300], ['cl:X:l1', 1, 300], ['cl:X:l1:1', 1, 300], ['cl:X:l1:refund', -1, -300]]);
+    expect((await db.execute('SELECT DISTINCT org_id FROM sales')).rows.map((r) => r.org_id)).toEqual(['farm']);
     orders.Y = { paymentState: 'PAID', paid, lines: [{ ...eggs, id: 'y1' }, { ...eggs, id: 'y2', unitQty: 2000 }] };
     expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
     expect(await shelf()).toBe(0);
@@ -3307,8 +3309,8 @@ test('a vendor’s sales report shows only its own sales in the range, and leave
   await addStore('Co-op');
   const [from, to] = [Date.parse('2026-07-01T05:00:00Z'), Date.parse('2026-07-08T05:00:00Z')];
   const sale = (id: string, product: string, qty: number, cents: number, at: number, store = '1', of: string | null = null) => ({
-    sql: 'INSERT INTO sales VALUES (?, ?, ?, ?, ?, ?, ?)',
-    args: [id, store, product, qty, cents, at, of],
+    sql: 'INSERT INTO sales VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    args: [id, store, product, qty, cents, at, of, product === 'p2' ? 'bakery' : 'farm'],
   });
   await db.batch(
     [
@@ -3342,7 +3344,27 @@ test('a vendor’s sales report shows only its own sales in the range, and leave
   });
   expect(await report(bakery)).toEqual({ sales: [{ id: 'cl:BREAD:l1', at: from + 3_600_000, store: 'Co-op', product: 'Bread', units: 5, cents: 2500 }], count: 1, units: 5, cents: 2500 });
   expect(await report(await admin())).toEqual({ sales: [], count: 0, units: 0, cents: 0 });
-  for (const range of [`from=${to}&to=${from}`, `from=${from}&to=${from}`, `from=${from}`, 'from=a&to=b', `from=${from}.5&to=${to}`])
+  for (const range of [`from=${to}&to=${from}`, `from=${from}&to=${from}`, `from=${from}`, `to=${to}`, `from=&to=${to}`, 'from=a&to=b', `from=${from}.5&to=${to}`])
     expect((await call('GET', `/sales?${range}`, undefined, farm)).status).toBe(400);
   expect((await call('GET', `/sales?from=${from}&to=${to}`, undefined, '')).status).toBe(401);
+  await call('DELETE', '/products/p1', undefined, farm);
+  await db.execute("INSERT INTO products (id, name, org_id) VALUES ('p1', 'Rye', 'bakery')");
+  expect((await report(farm)).sales.map((s: { product: string }) => s.product)).toEqual(['', '', '', '', '', '']);
+  expect((await report(farm)).cents).toBe(1050);
+  expect((await report(bakery)).sales.map((s: { id: string }) => s.id)).toEqual(['cl:BREAD:l1']);
+});
+
+test('sales recorded before they kept their vendor get it from their product on the next start', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await db.batch(
+    [
+      'DROP INDEX sales_org_at',
+      'ALTER TABLE sales DROP COLUMN org_id',
+      "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Eggs', 'farm')",
+      "INSERT INTO sales VALUES ('cl:OLD:l1', '1', 'p1', 1, 300, 5, NULL), ('cl:LOST:l1', '1', 'gone', 1, 300, 5, NULL)",
+    ],
+    'write',
+  );
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  expect((await db.execute('SELECT id, org_id FROM sales ORDER BY id')).rows.map((r) => [r.id, r.org_id])).toEqual([['cl:LOST:l1', null], ['cl:OLD:l1', 'farm']]);
 });
