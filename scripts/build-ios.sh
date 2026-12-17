@@ -20,4 +20,6 @@ export EXACT_VERSION=${EXACT_VERSION:-$(bun -p 'require("./app.json").version')}
 export EXACT=${EXACT:-$root/../exact}
 pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
+export HERMES_LEAN_SYS_MIRROR=${HERMES_LEAN_SYS_MIRROR:-https://github.com/expo/ibex2/releases/download}
+(cd "$EXACT" && bun scripts/exact.mjs setup)
 bun exact.mjs ios --device --archive target/CoopInventory.ipa --json
