@@ -66,7 +66,7 @@ Expo Hosting, on Turso (`server.ts` serves the same handler only for local dev a
 token is `state code persist`, not `secret.keep`, so phones on the old team code move to it without signing out. The screens mix the two:
 Exact draws the fields, switches, flat lists (`listStyle="plain"`), list rows, dialogs and system text styles; the app draws its brand: buttons (`BrandButton`),
 chips (`Chip`), status pills (`Level`), Stock's +/− counter, the web's tab row, each tab's title bar and the web's store dropdown. The counter stays painted on purpose: each tap is sent as +1 or −1,
-which a platform stepper would turn into a typed count. On the web, rows show a Remove or Delete button, since a swipe has no mouse equivalent.
+which a platform stepper would turn into a typed count. On the web, product and people rows show a Delete or Remove button, since a swipe has no mouse equivalent; store rows don't, because Remove Store is on the store's page.
 
 Don't change `app.id` in `app.json`: it is the iOS bundle ID registered with Apple for TestFlight and
 the App Store (team Off By One LLC), and it can't change after an upload. (The web keeps the saved

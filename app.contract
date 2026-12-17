@@ -1176,7 +1176,13 @@ component App
                             text (t.name == "products" ? productNote : "") role="status" testId=`add-note-${t.name}`
                         section
                           for it in (t.name == "products" ? products.items : stores.items) key=it.id
-                            if t.name == "stores"
+                            if t.name == "stores" and host.web
+                              button press=openStore(it.id) testId=`stores-${it.id}` aria-label=`${it.name}, ${storeLabel(it)}`
+                                text it.name flex=1 min-width=0 overflow-wrap="break-word" testId=`open-store-${it.name}`
+                                if it.status != "unsynced"
+                                  Level(label=storeLabel(it), tone=storeTone(it))
+                                image "symbol:forward-chevron" disclosure="always" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
+                            else if t.name == "stores"
                               button press=openStore(it.id) delete=askRemove("stores", it.id, it.name) testId=`stores-${it.id}` aria-label=`${it.name}, ${storeLabel(it)}`
                                 text it.name flex=1 min-width=0 overflow-wrap="break-word" testId=`open-store-${it.name}`
                                 if it.status != "unsynced"

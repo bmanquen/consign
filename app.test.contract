@@ -222,6 +222,22 @@ test "the store sheet searches and remembers the pick"
   expect state picked == "1"
 
 // A store or product added here keeps the ID this device gave it (crypto.randomUUID, seeded in a test drive).
+test "web store rows open the store and leave Remove to its page" on web
+  stored code "test-code"
+  clock data
+  tap "tab-stores"
+  tap "open-add"
+  clock settle
+  type "ask-store" "Downtown"
+  tap "keep-unsynced"
+  clock data
+  clock settle
+  expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
+  expect tree missing "stores-deb201fb-035c-4c32-bbbf-3da08991a485-delete"
+  tap "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
+  clock settle
+  expect tree has "remove-store"
+
 test "add stores and products, delete a product"
   stored code "test-code"
   clock data
