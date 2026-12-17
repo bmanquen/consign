@@ -1318,7 +1318,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       }
       const reachable = (ownerEmail !== '' || ownerPhone !== '') && (ownerEmail === '' || isEmail(ownerEmail)) && (ownerPhone === '' || isPhone(ownerPhone));
       if (!ownerName || ownerName.length > 100 || !reachable || typeof register !== 'string' || !REGISTERS.includes(register)) {
-        return send({ error: 'Enter the owner’s name, an email or phone number to reach them, and the store’s register.' }, 400);
+        return send({ error: 'Enter the owner’s name, an email or phone number to reach them, and what the store rings up sales on.' }, 400);
       }
       const [, res] = await db.batch(
         [
@@ -1482,7 +1482,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     }
     case 'GET :list/:id/connect': {
       if (list !== 'stores' || !isKey(id)) break;
-      if (!who.admin) return send({ error: 'Only the admin can connect a store’s register.' }, 403);
+      if (!who.admin) return send({ error: 'Only the admin can sync a store.' }, 403);
       if (!(await db.execute({ sql: 'SELECT 1 FROM stores WHERE id = ?', args: [id] })).rows.length) return removed();
       const link = encodeURIComponent(makeLink(signing, id));
       return send({ clover: `/clover/connect?link=${link}`, square: `/square/connect?link=${link}` });
