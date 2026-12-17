@@ -20,7 +20,7 @@ export const privacy = page(
 <ul>
 <li><b>Your account:</b> your email address, your password (kept only as a one-way hash, never as you typed it), the business you belong to and your role in it. When you sign in, your device keeps a session token so you stay signed in; Consign keeps that session with the IP address and browser or device type it came from. The app also keeps a copy of your business's products, stores and counts on your device, with any changes made offline until they're sent; signing out clears it.</li>
 <li><b>The old team code:</b> older builds of the app sign in to Off By One, our own business, with a shared team code instead of an account. The device keeps the code; anyone with it can see and change Off By One's counts. We're retiring it.</li>
-<li><b>Sign-in codes:</b> when you create an account, join a business or forget your password, Consign emails you a 6-digit code. It keeps the code only as a hash, and the code works once, for 10 minutes.</li>
+<li><b>Sign-in codes:</b> when you create an account, join a business or forget your password, Consign emails you a 6-digit code. It keeps the code only as a hash, and the code works once, for 10 minutes. Asking for a code to create an account saves your email address even if you don't finish; ask us and we delete it.</li>
 <li><b>Your business:</b> its name, the email addresses of the people in it, and what they enter: products, stores, stock counts with when they changed, and the names stores use for your business.</li>
 <li><b>Store requests:</b> when you ask Consign to sync a store, the store's name and the owner's name, email address or phone number you enter, so we can reach the owner.</li>
 <li><b>Store connections (Clover, Square):</b> when a store owner approves Consign, it keeps the store's merchant ID (and, for Square, its location) and the access and refresh tokens Clover or Square issue, encrypted. With them Consign can <b>read</b>:
@@ -28,7 +28,7 @@ export const privacy = page(
 <li>from Clover: the store's merchant details, items, categories, orders, and payments and refunds;</li>
 <li>from Square: the store's merchant profile and locations, items, inventory and orders, including their payments and returns.</li>
 </ul>
-Clover and Square tell Consign when an order changes. Consign then reads that order, checks it was paid (or refunded), and lowers (or raises) your stock for the items you sell there.</li>
+Opening an approve link sets a cookie in the owner's browser for up to 15 minutes, so the approval returns to the same browser. Clover and Square tell Consign when an order changes. Consign then reads that order, checks it was paid (or refunded), and lowers (or raises) your stock for the items you sell there.</li>
 <li><b>Sales:</b> for items matched to your products only, the quantity, price and time of each sale, return and refund. For other orders at a synced store, Consign keeps only the order's ID and when it last changed, so it handles each change once.</li>
 <li><b>Rate limits:</b> the IP address of recent sign-in and sign-up tries, so no one can guess passwords or ask for codes in a loop.</li>
 </ul>
