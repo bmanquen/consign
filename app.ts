@@ -51,7 +51,7 @@ async function names(code: string, list: List, storage: Storage): Promise<Result
   if (code === '') return { code, denied: false, items: [], offline: false };
   // Waiting adds before the server's list: an add sent in between shows once, either way.
   const waiting = await queued(storage, code);
-  const got = await fromDevice(storage, list, async (timeout) => {
+  const got = await fromDevice(storage, code, list, async (timeout) => {
     // ?ids=text: every row, by its text ID (builds from before get numbered rows only).
     const body = await read(code, `/${list}?ids=text`, timeout);
     if (!body) return 'denied';
@@ -133,10 +133,10 @@ const outbox = <T>(storage: Storage, work: (db: Awaited<ReturnType<Storage['sqli
     await db.close();
   }
 });
-let signOuts = 0;
-const remember = (storage: Storage, key: string, value: unknown, since = signOuts) =>
+const signedOut = new Set<string>();
+const remember = (storage: Storage, code: string, key: string, value: unknown) =>
   outbox(storage, async (db) => {
-    if (since === signOuts) await db.execute('INSERT INTO seen VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
+    if (!signedOut.has(code)) await db.execute('INSERT INTO seen VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
   });
 const recall = async <T>(storage: Storage, key: string): Promise<T | undefined> => {
   const rows = (await outbox(storage, (db) => db.query('SELECT value FROM seen WHERE key = ?', [key])))?.rows ?? [];
@@ -146,13 +146,12 @@ const recall = async <T>(storage: Storage, key: string): Promise<T | undefined> 
 // Brings the device's copy of one list up to date, then answers with it. With a copy already kept, a weak
 // signal gives up after 3 s and the copy shows, marked offline, instead of the screen waiting 10 s.
 // With nothing kept yet (first launch), the server must answer.
-async function fromDevice<T>(storage: Storage, key: string, fetchFresh: (timeout: number) => Promise<T | 'denied'>) {
-  const since = signOuts;
+async function fromDevice<T>(storage: Storage, code: string, key: string, fetchFresh: (timeout: number) => Promise<T | 'denied'>) {
   const kept = await recall<T>(storage, key);
   try {
     const fresh = await fetchFresh(kept === undefined ? 10000 : 3000);
     if (fresh === 'denied') return 'denied' as const;
-    await remember(storage, key, fresh, since);
+    await remember(storage, code, key, fresh);
     return { value: fresh, offline: false };
   } catch (e) {
     if (!unreachable(e) || kept === undefined) throw e;
@@ -201,7 +200,11 @@ const queued = async (storage: Storage, team: string): Promise<Queued[]> =>
     ([id, kind, payload]): Queued => ({ ...JSON.parse(String(payload)), id: String(id), kind }),
   );
 const enqueue = (storage: Storage, team: string, { id, kind, ...payload }: Queued) =>
-  outbox(storage, (db) => db.execute('INSERT INTO pending (id, code, kind, payload) VALUES (?, ?, ?, ?)', [id, team, kind, JSON.stringify(payload)]));
+  outbox(storage, async (db) => {
+    if (signedOut.has(team)) return false;
+    await db.execute('INSERT INTO pending (id, code, kind, payload) VALUES (?, ?, ?, ?)', [id, team, kind, JSON.stringify(payload)]);
+    return true;
+  });
 type Outcome = { id: string; ok: boolean; error?: string; retry?: boolean };
 // Sends waiting changes, oldest first, up to 100 a request; each carries its ID, so a resend after a lost
 // reply counts once. A change the server refuses (its store or product was removed, or a name another
@@ -240,7 +243,9 @@ const retryLater = async (refused: string) => {
 async function save(storage: Storage, code: string, change: Queued, online: () => Promise<{ ok: boolean; error: string }>) {
   sending.add(change.id);
   try {
-    if (!(await enqueue(storage, code, change))) return await online();
+    const kept = await enqueue(storage, code, change);
+    if (kept === undefined) return await online();
+    if (!kept) return { ok: false, error: 'You signed out before this was saved.' };
     // Kept either way: a send that fails here goes out with the next one.
     const refused = await serial(() => flush(storage, code)).catch(() => '');
     return { ok: refused === '', error: refused };
@@ -454,7 +459,7 @@ const sources: Sources = {
       // A change the server refused, while sending here or in the background, is dropped; this answer says why, once.
       const dropped = (await flush(storage, code)) || ((await recall<string>(storage, 'dropped')) ?? '');
       if (dropped) await outbox(storage, (db) => db.execute("DELETE FROM seen WHERE key = 'dropped'"));
-      const got = await fromDevice(storage, `stock:${store}`, async (timeout) => {
+      const got = await fromDevice(storage, code, `stock:${store}`, async (timeout) => {
         const body = (await read(code, `/stores/${encodeURIComponent(store)}/stock?ids=text`, timeout)) ?? [];
         if (!body.every(isLine)) throw new Error('The server returned an invalid stock list.');
         return body.map((l) => ({ id: l.id, name: l.name, count: l.count }));
@@ -465,9 +470,8 @@ const sources: Sources = {
     }),
   // Sends what's waiting, when the connection comes back and in a background wake.
   sendWaiting: async ([code], _kept, storage) => {
-    const since = signOuts;
     const refused = code === '' ? '' : await serial(() => flush(storage, code)).catch(() => '');
-    if (refused) await remember(storage, 'dropped', refused, since);
+    if (refused) await remember(storage, code, 'dropped', refused);
     return { ok: true, error: '' };
   },
   // A +/−, or a typed count as its difference from the count shown (app.contract's saveCount), so taps
@@ -477,9 +481,9 @@ const sources: Sources = {
   // The new store or product's ID is a UUID made here, which the server keeps.
   addName: async ([code, list, name], _kept, storage) => {
     if (!isList(list)) return { ok: false, error: 'Invalid list.' };
-    const [id, since] = [crypto.randomUUID(), signOuts];
+    const id = crypto.randomUUID();
     // A new store's stock, until the server sends it: every product, at 0.
-    if (list === 'stores') await remember(storage, `stock:${id}`, ((await recall<Item[]>(storage, 'products')) ?? []).map((p) => ({ id: p.id, name: p.name, count: 0 })), since);
+    if (list === 'stores') await remember(storage, code, `stock:${id}`, ((await recall<Item[]>(storage, 'products')) ?? []).map((p) => ({ id: p.id, name: p.name, count: 0 })));
     return save(storage, code, { id, kind: 'add', list, name }, () => post(code, `/${list}`, { name }));
   },
   // Sent after what's waiting, so a store or product added here is on the server before it's deleted.
@@ -491,7 +495,7 @@ const sources: Sources = {
   // Sign-out: the session ends on the server (best effort: offline, it still ends here), and this device
   // keeps nothing of the business's, neither its lists nor its waiting changes.
   clearDevice: async ([code], _kept, storage) => {
-    signOuts++;
+    signedOut.add(code);
     await post(code, '/auth/sign-out', {});
     await outbox(storage, (db) => db.transaction([{ sql: 'DELETE FROM pending' }, { sql: 'DELETE FROM seen' }]));
     return { ok: true, error: '' };
