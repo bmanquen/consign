@@ -3368,3 +3368,38 @@ test('sales recorded before they kept their vendor get it from their product on 
   await migrateAccounts(db, server.auth, server.adminEmail);
   expect((await db.execute('SELECT id, org_id FROM sales ORDER BY id')).rows.map((r) => [r.id, r.org_id])).toEqual([['cl:LOST:l1', null], ['cl:OLD:l1', 'farm']]);
 });
+
+test('a refund after its product was deleted and its ID reused stays with the vendor that sold it', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const after = '2026-07-01T12:00:00Z';
+  const line = { catalog_object_id: 'V1', quantity: '2' };
+  const sold = (id: string) => ({ id, location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ ...line, uid: 'a', gross_sales_money: { amount: 600 } }] });
+  const refund = (id: string, of: string) => ({
+    id,
+    location_id: 'L1',
+    state: 'COMPLETED',
+    closed_at: after,
+    returns: [{ source_order_id: of, return_line_items: [{ ...line, uid: 'r', source_line_item_uid: 'a', gross_return_money: { amount: 600 } }] }],
+  });
+  const orders: Record<string, unknown> = { O1: sold('O1'), O2: sold('O2'), R1: refund('R1', 'O1'), R2: refund('R2', 'O2') };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders);
+  try {
+    expect((await squareEvent('O1')).status).toBe(200);
+    expect((await squareEvent('O2')).status).toBe(200);
+    await db.execute('DELETE FROM rate_limit');
+    await setPassword('farm@example.com');
+    const farm = await signIn('farm@example.com');
+    const bakery = await vendorToken('bakery', 'bakery@example.com');
+    const range = `from=${Date.parse('2026-06-01T00:00:00Z')}&to=${Date.parse('2026-08-01T00:00:00Z')}`;
+    await call('DELETE', '/products/p1', undefined, farm);
+    expect((await squareEvent('R1')).status).toBe(200);
+    expect(await json('GET', `/sales?${range}`, undefined, farm)).toMatchObject({ count: 3, units: 2, cents: 600 });
+    await db.batch(["INSERT INTO products (id, name, org_id) VALUES ('p1', 'Rye', 'bakery')", "INSERT INTO org_stores VALUES ('bakery', '1')"], 'write');
+    expect((await squareEvent('R2')).status).toBe(200);
+    expect(await json('GET', `/sales?${range}`, undefined, farm)).toMatchObject({ count: 4, units: 0, cents: 0 });
+    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, units: 0, cents: 0 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
