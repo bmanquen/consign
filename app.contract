@@ -1292,7 +1292,7 @@ component App
                               button press=tab("stores") testId="sales-empty-sync"
                                 text "Go to Stores"
                           else if salesSetup == "confirm"
-                            EmptyState(symbol="symbol:checkmark", title="Confirm Your Products", message=`Sales at ${confirmName} show up here once you confirm which of its items are yours.`)
+                            EmptyState(symbol="symbol:checkmark", title="Match Your Products", message=`Sales at ${confirmName} show up here once your products there are matched.`)
                               button press=openStoreFromSales(confirmId) testId="sales-empty-confirm"
                                 text `Open ${confirmName}`
                           else
