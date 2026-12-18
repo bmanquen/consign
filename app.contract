@@ -185,7 +185,7 @@ shape Session
   token: string
 
 fn replyError(r: option<Reply>): string = match r { case some(x) => x.error, case none => "" }
-fn registerLabel(r: string): string = r == "square" ? "Square" : r == "clover" ? "Clover" : r == "lightspeed" ? "Lightspeed" : r == "other" ? "Another sales system" : "Sales system not known"
+fn registerLabel(r: string): string = r == "square" ? "Square" : r == "clover" ? "Clover" : r == "lightspeed" ? "Lightspeed" : r == "other" ? "Another point of sale" : "Point of sale not known"
 fn requestHint(s: string): string = s == "link_sent" ? "Waiting for the owner to approve" : s == "connected" ? "In your stores" : s == "manual" ? "In your stores, counted by hand" : s == "declined" ? "" : "We’ll contact the owner"
 fn tabLabel(t: string): string = t == "stock" ? "Stock" : t == "products" ? "Products" : t == "account" ? "Account" : "Stores"
 fn tabSymbol(t: string): string = t == "stock" ? "symbol:package" : t == "products" ? "symbol:list" : t == "account" ? "symbol:person" : "symbol:icon.storefront"
