@@ -1086,6 +1086,24 @@ test "the admin's business sees none of another business's sales"
   expect state sales.count == 0
   expect tree missing "sales-totals"
 
+test "every store a vendor sold at can be picked, even the sixth"
+  epoch "2026-03-15T18:00:00Z"
+  answer fetch "http://127.0.0.1:8787/sales" method GET with 200 {"sales": [{"id": "sq:A:1", "at": 1773000000000, "store": "Store One", "product": "Espresso Beans", "units": 1, "cents": 1200}], "count": 6, "refunds": 0, "units": 6, "cents": 3900, "products": [{"id": "p1", "name": "Espresso Beans", "units": 6, "cents": 3900}], "stores": [{"id": "s1", "name": "Store One", "units": 1, "cents": 1200}, {"id": "s2", "name": "Store Two", "units": 1, "cents": 1000}, {"id": "s3", "name": "Store Three", "units": 1, "cents": 800}, {"id": "s4", "name": "Store Four", "units": 1, "cents": 500}, {"id": "s5", "name": "Store Five", "units": 1, "cents": 300}, {"id": "s6", "name": "Store Six", "units": 1, "cents": 100}]}
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect tree has "by-store-s1"
+  tap "by-store-s6"
+  clock data
+  clock settle
+  expect state salesStore == "s6"
+  expect text "sales-store" == "At Store Six"
+
 test "after switching accounts, Sales never shows the last account's sales"
   epoch "2026-03-15T18:00:00Z"
   time-zone "America/Chicago"

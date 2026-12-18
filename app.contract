@@ -323,7 +323,7 @@ component App
   derive salesShown = sales.code == code and code != "" and not badRange
   derive salesEmpty = salesShown and current(sales) and sales.count == 0
   derive manyStores = sales.stores.length > 1
-  derive salesStoreName = match first(stores.items.filter(x => x.id == salesStore)) { case some(x) => x.name, case none => "this store" }
+  derive salesStoreName = match first(sales.stores.filter(x => x.id == salesStore and x.name != "")) { case some(x) => x.name, case none => match first(stores.items.filter(x => x.id == salesStore)) { case some(x) => x.name, case none => "this store" } }
   derive salesSummary = [plural(sales.count - sales.refunds, "sale"), sales.refunds > 0 ? plural(sales.refunds, "refund") : "", plural(sales.units, "unit"), rangeLabel(sales.from, sales.to)].filter(x => x != "").join(" · ")
   resource host = whichHost() as shape Host else empty()
   resource role = loadRole(code) as shape Role else empty()
@@ -1253,7 +1253,7 @@ component App
                             section testId="sales-by-store" opacity=(current(sales) ? 1 : 0.5)
                               header
                                 text "By Store"
-                              for b in sales.stores.slice(0, 5) key=b.id
+                              for b in sales.stores key=b.id
                                 button press=filterStore(b.id) testId=`by-store-${b.id}` aria-label=`${b.name == "" ? "A removed store" : b.name}, ${signedMoney(b.cents)}. Show only this store`
                                   text (b.name == "" ? "A removed store" : b.name) flex=1 min-width=0 overflow-wrap="break-word"
                                   column flex-shrink=0 align-items="flex-end" gap=2
