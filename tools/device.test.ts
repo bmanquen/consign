@@ -8,7 +8,7 @@ const { answer } = await import(new URL('../app.ts', import.meta.url).href);
 let database: Database;
 let paused: Promise<void> | undefined;
 let storage: { sqlite: { open: () => Promise<unknown> } };
-let products: () => Promise<Response>;
+let products: (auth: string) => Promise<Response>;
 let asked: string[];
 const fetched = globalThis.fetch;
 
@@ -33,7 +33,7 @@ beforeEach(() => {
   globalThis.fetch = Object.assign(
     async (url: string | URL | Request) => {
       asked.push(new URL(String(url)).pathname);
-      return String(url).includes('/products') ? products() : Response.json({ ok: true });
+      return String(url).includes('/products') ? products('') : Response.json({ ok: true });
     },
     { preconnect: fetched.preconnect },
   );
@@ -86,3 +86,83 @@ test('a store added while signing out is neither kept on the device nor sent', a
   expect(kept()).toEqual({ seen: [], pending: [] });
   expect(asked.filter((path) => path !== '/auth/sign-out')).toEqual([]);
 });
+
+const signIn = async (token: string, old = '') => {
+  globalThis.fetch = Object.assign(
+    async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      asked.push(path);
+      if (path === '/auth/sign-in/email') return Response.json({ token });
+      return path === '/products' ? products(String(new Headers(init?.headers).get('authorization'))) : Response.json({ ok: true });
+    },
+    { preconnect: fetched.preconnect },
+  );
+  return answer('signIn', ['vendor@example.com', 'password', old], undefined, storage, undefined);
+};
+const refused = () => new Response(JSON.stringify({ error: 'Wrong team code.' }), { status: 401 });
+
+test('signing in forgets the last account’s lists but keeps the dropped notice, and the last account’s late load isn’t saved', async () => {
+  const late = Promise.withResolvers<Response>();
+  products = (auth: string) => (auth === 'Bearer old' ? late.promise : Promise.resolve(Response.json([{ id: 'p1', name: 'House Blend', out: 0, low: 0 }])));
+  await signIn('old');
+  database.run("INSERT INTO seen VALUES ('stores', '[]'), ('dropped', '\"That product or store was removed.\"')");
+  const old = answer('loadProducts', ['old'], undefined, storage, undefined);
+  await Bun.sleep(0);
+  await signIn('new', 'old');
+  expect(kept().seen).toEqual([{ key: 'dropped' }]);
+  late.resolve(Response.json([{ id: 'p9', name: 'Old Blend', out: 0, low: 0 }]));
+  await old;
+  expect(kept().seen).toEqual([{ key: 'dropped' }]);
+});
+
+test('a refused read leaves the session able to save once the server takes it again', async () => {
+  let refuse = true;
+  products = async () => (refuse ? refused() : Response.json([{ id: 'p1', name: 'House Blend', out: 0, low: 0 }]));
+  await signIn('member');
+  await answer('loadProducts', ['member'], undefined, storage, undefined);
+  refuse = false;
+  await answer('loadProducts', ['member'], undefined, storage, undefined);
+  expect(kept().seen).toEqual([{ key: 'products' }]);
+});
+
+test('a tap started on the old code just before signing in still moves to the new session', async () => {
+  await signIn('old');
+  const held = Promise.withResolvers<void>();
+  const open = storage.sqlite.open;
+  storage.sqlite.open = async () => {
+    storage.sqlite.open = open;
+    await held.promise;
+    return open();
+  };
+  const tap = answer('adjustStock', ['old', 's1', 'p1', 1], undefined, storage, undefined);
+  await Bun.sleep(0);
+  const signing = signIn('new', 'old');
+  await Bun.sleep(0);
+  held.resolve();
+  await Promise.all([tap, signing]);
+  expect(database.query('SELECT code FROM pending').all()).toEqual([{ code: 'new' }]);
+});
+
+test('a change refused after signing in again still says why it was dropped', async () => {
+  await signIn('old');
+  await answer('sendWaiting', ['old'], undefined, storage, undefined);
+  database.run(`INSERT INTO pending (id, code, kind, payload) VALUES ('c1', 'old', 'adjust', '{"storeId":"s1","productId":"p1","delta":1}')`);
+  const reply = Promise.withResolvers<Response>();
+  const sentWith = fetched;
+  globalThis.fetch = Object.assign(
+    async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/changes') return reply.promise;
+      if (path === '/auth/sign-in/email') return Response.json({ token: 'new' });
+      return Response.json({ ok: true });
+    },
+    { preconnect: sentWith.preconnect },
+  );
+  const sending = answer('sendWaiting', ['old'], undefined, storage, undefined);
+  await Bun.sleep(0);
+  await answer('signIn', ['vendor@example.com', 'password', 'old'], undefined, storage, undefined);
+  reply.resolve(Response.json({ results: [{ id: 'c1', ok: false, error: 'That product or store was removed.' }] }));
+  await sending;
+  expect(kept()).toEqual({ seen: [{ key: 'dropped' }], pending: [] });
+});
+
