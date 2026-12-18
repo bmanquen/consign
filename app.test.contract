@@ -115,7 +115,7 @@ test "a saved sign-in the server no longer accepts asks again"
   clock data
   expect text "sign-in-error" == "You’ve been signed out. Sign in again to keep going."
 
-test "an ended session forgets its stores, so the next account never sees them"
+test "after a session ends, the next account to sign in never sees its stores"
   stored code "test-code"
   request POST "/stores" {"name": "Downtown"} as test-code
   clock +10000
