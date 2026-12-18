@@ -67,6 +67,28 @@ async function names(code: string, list: List, storage: Storage): Promise<Result
   return { code, denied: false, items: list === 'stores' ? await withWaitingTotals(storage, waiting, items) : items, offline: got.offline };
 }
 
+const localDay = (key: string, after = 0) => {
+  const [y, m, d] = (/^(\d{4})-(\d{2})-(\d{2})$/.exec(key) ?? []).slice(1).map(Number);
+  if (y === undefined || m === undefined || d === undefined) return undefined;
+  const day = new Date(y, m - 1, d);
+  return day.getFullYear() === y && day.getMonth() === m - 1 && day.getDate() === d ? new Date(y, m - 1, d + after).getTime() : undefined;
+};
+
+const salesDays = (range: string, today: string, from: string, to: string): [string, string] => {
+  const [y, m, d] = today.split('-').map(Number);
+  if (y === undefined || m === undefined || d === undefined) return [from, to];
+  const key = (year: number, month: number, day: number) => dayKey(new Date(year, month - 1, day).getTime());
+  if (range === 'month') return [key(y, m, 1), today];
+  if (range === 'last-month') return [key(y, m - 1, 1), key(y, m, 0)];
+  if (range === '30') return [key(y, m, d - 29), today];
+  return [from, to];
+};
+
+const dayKey = (at: number) => {
+  const d = new Date(at);
+  return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 type List = 'products' | 'stores';
 const isList = (list: string): list is List => list === 'products' || list === 'stores';
 
@@ -408,6 +430,41 @@ const sources: Sources = {
       })),
       asked: { name: text(asked, 'name'), status: text(asked, 'status') },
       counts: (Array.isArray(counts) ? counts : []).map((c) => ({ key: text(c, 'productId'), value: text(c, 'count') })),
+    };
+  },
+  loadSales: async ([code, range, today, pickedFrom, pickedTo, store]) => {
+    const [from, to] = salesDays(range, today, pickedFrom, pickedTo);
+    const none = { code, from, to, days: [], shown: 0, count: 0, refunds: 0, units: 0, cents: 0, products: [], stores: [] };
+    const [start, end] = [localDay(from), localDay(to, 1)];
+    if (code === '' || start === undefined || end === undefined || start >= end) return none;
+    const res = await request(code, `/sales?from=${start}&to=${end}${store ? `&store=${encodeURIComponent(store)}` : ''}`);
+    if (res.status === 401) return none;
+    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+    const body: unknown = await res.json();
+    const list = (v: unknown) => (Array.isArray(v) ? v : []);
+    const text = (v: unknown, key: string) => String(field(v, key) ?? '');
+    const num = (v: unknown, key: string) => Number(field(v, key) ?? 0);
+    const rollup = (r: unknown) => ({ id: text(r, 'id'), name: text(r, 'name'), units: num(r, 'units'), cents: num(r, 'cents') });
+    const days: { day: string; sales: { id: string; store: string; product: string; units: number; cents: number }[] }[] = [];
+    for (const s of list(field(body, 'sales'))) {
+      const day = dayKey(num(s, 'at'));
+      const sale = { id: text(s, 'id'), store: text(s, 'store'), product: text(s, 'product'), units: num(s, 'units'), cents: num(s, 'cents') };
+      const last = days.at(-1);
+      if (last?.day === day) last.sales.push(sale);
+      else days.push({ day, sales: [sale] });
+    }
+    return {
+      code,
+      from,
+      to,
+      days,
+      shown: list(field(body, 'sales')).length,
+      count: num(body, 'count'),
+      refunds: num(body, 'refunds'),
+      units: num(body, 'units'),
+      cents: num(body, 'cents'),
+      products: list(field(body, 'products')).map(rollup),
+      stores: list(field(body, 'stores')).map(rollup),
     };
   },
   loadNames: async ([code]) => {

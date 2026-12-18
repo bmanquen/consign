@@ -624,7 +624,7 @@ test "the admin adds a business and a person, who signs in to its stores and add
   tap "add-org"
   clock data
   expect state newOrg == ""
-  expect state orgList.orgs.length == 2
+  expect state orgList.orgs.length == 3
   type "email-Farm" "jo@farm.example"
   tap "owner-Farm"
   tap "add-person-Farm"
@@ -980,3 +980,156 @@ test "a synced store's products are checked off and added with what's on the she
   expect state stock.lines.0.name == "Cold Brew"
   expect state stock.lines.1.name == "House Blend"
   expect state stock.lines.1.count == 12
+
+test "a vendor sees its own sales in the dates it picks, with totals after refunds"
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect state sales.from == "2026-03-01"
+  expect state sales.to == "2026-03-15"
+  expect text "sales-total" == "$35.00"
+  expect text "sales-summary" == "3 sales · 1 refund · 3 units · Mar 1 – Mar 15"
+  expect state sales.days.0.day == "2026-03-13"
+  expect state sales.days.0.sales.0.id == "sq:REFUND:r"
+  expect state sales.days.3.day == "2026-03-01"
+  expect state sales.days.3.sales.0.id == "cl:FIRST:l1"
+  expect state sales.products.0.name == "Espresso Beans"
+  expect state sales.products.1.cents == 1100
+  expect tree has "sale-sq:REFUND:r"
+  expect tree missing "sale-sq:PICKUP:a:cancel:f1"
+  expect tree missing "sale-cl:BEFORE:l1"
+  expect tree missing "sales-by-store"
+  expect tree missing "sales-from"
+  tap "range-last-month"
+  clock data
+  clock settle
+  expect state sales.count == 1
+  expect text "sales-total" == "$36.00"
+  expect state sales.days.0.day == "2026-02-28"
+  expect tree has "sale-cl:BEFORE:l1"
+  tap "range-custom"
+  clock settle
+  type "sales-to" "2026-03-09"
+  type "sales-from" "2026-03-02"
+  clock data
+  clock settle
+  expect tree has "sales-empty"
+  expect tree missing "sales-totals"
+  tap "range-month"
+  clock data
+  clock settle
+  expect text "sales-total" == "$35.00"
+
+test "a From date after the To date says so instead of loading" on web
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  tap "range-custom"
+  clock settle
+  type "sales-from" "2026-03-14"
+  type "sales-to" "2026-03-10"
+  clock settle
+  expect text "sales-note" == "Pick a From date on or before the To date."
+  expect tree missing "sales-totals"
+  expect tree missing "sales-empty"
+
+test "a store's page shows what sold there this month and opens Sales for that store"
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-stores"
+  clock data
+  tap "open-store-Test Market"
+  clock settle
+  clock data
+  expect text "store-sales-total" == "$35.00 · 3 units"
+  tap "store-sales"
+  clock settle
+  clock data
+  clock settle
+  expect state salesStore == "test-market"
+  expect text "sales-store" == "At Test Market"
+  expect text "sales-total" == "$35.00"
+  tap "sales-all-stores"
+  clock data
+  clock settle
+  expect state salesStore == ""
+  expect tree missing "sales-store"
+
+test "the admin's business sees none of another business's sales"
+  epoch "2026-03-15T18:00:00Z"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect state sales.count == 0
+  expect tree missing "sales-totals"
+
+test "every store a vendor sold at can be picked, even the sixth"
+  epoch "2026-03-15T18:00:00Z"
+  answer fetch "http://127.0.0.1:8787/sales" method GET with 200 {"sales": [{"id": "sq:A:1", "at": 1773000000000, "store": "Store One", "product": "Espresso Beans", "units": 1, "cents": 1200}], "count": 6, "refunds": 0, "units": 6, "cents": 3900, "products": [{"id": "p1", "name": "Espresso Beans", "units": 6, "cents": 3900}], "stores": [{"id": "s1", "name": "Store One", "units": 1, "cents": 1200}, {"id": "s2", "name": "Store Two", "units": 1, "cents": 1000}, {"id": "s3", "name": "Store Three", "units": 1, "cents": 800}, {"id": "s4", "name": "Store Four", "units": 1, "cents": 500}, {"id": "s5", "name": "Store Five", "units": 1, "cents": 300}, {"id": "s6", "name": "Store Six", "units": 1, "cents": 100}]}
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect tree has "by-store-s1"
+  tap "by-store-s6"
+  clock data
+  clock settle
+  expect state salesStore == "s6"
+  expect text "sales-store" == "At Store Six"
+
+test "after switching accounts, Sales never shows the last account's sales"
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect text "sales-total" == "$35.00"
+  tap "tab-account"
+  clock settle
+  tap "sign-out"
+  clock settle
+  tap "sign-out-confirm"
+  clock data
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  fail fetch "http://127.0.0.1:8787/sales"
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect tree missing "sales-totals"
+  expect text "sales-note" == "Can’t load your sales right now. Trying again every 10 seconds."

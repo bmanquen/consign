@@ -66,6 +66,7 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
   const linked = await db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'org_stores'");
   const placed = await db.execute("SELECT 1 FROM pragma_table_info('stores') WHERE name = 'register'");
   const checking = await db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'name_checks'");
+  const owned = await db.execute("SELECT 1 FROM pragma_table_info('sales') WHERE name = 'org_id'");
   const unplaced = [];
   for (const t of ['square_connections', 'clover_connections']) {
     if (!(await db.execute(`SELECT 1 FROM pragma_table_info('${t}') WHERE name = 'store_id'`)).rows.length) unplaced.push(`ALTER TABLE ${t} ADD COLUMN store_id TEXT`);
@@ -94,6 +95,10 @@ export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, aut
       'CREATE TABLE IF NOT EXISTS name_requests (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, store_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL)',
       'CREATE TABLE IF NOT EXISTS sales (id TEXT PRIMARY KEY, store_id TEXT NOT NULL, product_id TEXT NOT NULL, quantity INTEGER NOT NULL, price_cents INTEGER NOT NULL, at INTEGER NOT NULL, of TEXT)',
       'CREATE INDEX IF NOT EXISTS sales_of ON sales (of)',
+      ...(owned.rows.length
+        ? []
+        : ['ALTER TABLE sales ADD COLUMN org_id TEXT', 'UPDATE sales SET org_id = (SELECT org_id FROM products WHERE id = sales.product_id) WHERE org_id IS NULL']),
+      'CREATE INDEX IF NOT EXISTS sales_org_at ON sales (org_id, at)',
       'CREATE TABLE IF NOT EXISTS register_orders (id TEXT PRIMARY KEY, revision INTEGER NOT NULL)',
       'CREATE TABLE IF NOT EXISTS register_items (store_id TEXT NOT NULL, item_id TEXT NOT NULL, org_id TEXT NOT NULL, product_id TEXT NOT NULL, confirmed_at INTEGER NOT NULL, PRIMARY KEY (store_id, item_id))',
       'CREATE TABLE IF NOT EXISTS to_confirm (org_id TEXT NOT NULL, store_id TEXT NOT NULL, items INTEGER, claim TEXT, claimed_at INTEGER, told_at INTEGER, asked_at INTEGER, version INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (org_id, store_id))',

@@ -2857,6 +2857,7 @@ test('a Square sale lowers its vendor’s count once, a return raises it, and no
     expect(await shelf()).toBe(0);
     expect((await squareEvent('DOWN')).status).toBe(500);
     expect(await salesRows()).toEqual([['sq:EARLIER:a', 2, 600], ['sq:LATE:r', -2, -600], ['sq:LOOSE:r', -1, -300], ['sq:O1:a', 2, 600], ['sq:O2:a', 4, 1200], ['sq:OLD:a', 1, 300], ['sq:R1:r', -1, -300], ['sq:SWAP:n', 1, 300], ['sq:SWAP:r', -1, -300]]);
+    expect((await db.execute('SELECT DISTINCT org_id FROM sales')).rows.map((r) => r.org_id)).toEqual(['farm']);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -3232,6 +3233,7 @@ test('a voided Clover payment gives its count back, paying again lowers it again
     expect((await cloverEvent(cloverOrders('O:X', 'O:P'))).status).toBe(200);
     expect(await shelf()).toBe(3);
     expect(await salesRows()).toEqual([['cl:P:h1', 1, 300], ['cl:X:l1', 1, 300], ['cl:X:l1:1', 1, 300], ['cl:X:l1:refund', -1, -300]]);
+    expect((await db.execute('SELECT DISTINCT org_id FROM sales')).rows.map((r) => r.org_id)).toEqual(['farm']);
     orders.Y = { paymentState: 'PAID', paid, lines: [{ ...eggs, id: 'y1' }, { ...eggs, id: 'y2', unitQty: 2000 }] };
     expect((await cloverEvent(cloverOrders('O:Y'))).status).toBe(200);
     expect(await shelf()).toBe(0);
@@ -3296,6 +3298,145 @@ test('a Clover order that changes while it is read is read again on Clover’s r
     globalThis.fetch = cloverAnswers(orders);
     expect((await cloverEvent(cloverOrders('O:X'))).status).toBe(200);
     expect(await shelf()).toBe(4);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a vendor’s sales report shows only its own sales in the range, and leaves cancellations out of the totals', async () => {
+  const farm = await vendorToken('farm', 'farm@example.com');
+  const bakery = await vendorToken('bakery', 'bakery@example.com');
+  await addStore('Co-op');
+  const [from, to] = [Date.parse('2026-07-01T05:00:00Z'), Date.parse('2026-07-08T05:00:00Z')];
+  const sale = (id: string, product: string, qty: number, cents: number, at: number, store = '1', of: string | null = null) => ({
+    sql: 'INSERT INTO sales VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    args: [id, store, product, qty, cents, at, of, product === 'p2' ? 'bakery' : 'farm'],
+  });
+  await db.batch(
+    [
+      "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Eggs', 'farm'), ('p2', 'Bread', 'bakery')",
+      sale('cl:EDGE:l1', 'p1', 1, 450, from),
+      sale('sq:O1:a', 'p1', 2, 600, from + 3_600_000),
+      sale('sq:O2:a', 'p1', 3, 900, from + 7_200_000),
+      sale('sq:O2:a:cancel:f1', 'p1', -3, -900, from + 10_800_000, '1', 'sq:O2:a'),
+      sale('sq:R2:r', 'p1', -3, -900, from + 10_800_000, '1', 'sq:O2:a'),
+      sale('sq:R1:r', 'p1', -1, -300, from + 14_400_000, '1', 'sq:O1:a'),
+      sale('sq:GONE:a', 'p1', 1, 300, from + 18_000_000, 'gone'),
+      sale('cl:BREAD:l1', 'p2', 5, 2500, from + 3_600_000),
+      sale('cl:BEFORE:l1', 'p1', 7, 2100, from - 1),
+      sale('cl:AFTER:l1', 'p1', 7, 2100, to),
+    ],
+    'write',
+  );
+  const report = (code: string, range = `from=${from}&to=${to}`) => json('GET', `/sales?${range}`, undefined, code);
+  expect(await report(farm)).toEqual({
+    sales: [
+      { id: 'sq:GONE:a', at: from + 18_000_000, store: '', product: 'Eggs', units: 1, cents: 300 },
+      { id: 'sq:R1:r', at: from + 14_400_000, store: 'Co-op', product: 'Eggs', units: -1, cents: -300 },
+      { id: 'sq:R2:r', at: from + 10_800_000, store: 'Co-op', product: 'Eggs', units: -3, cents: -900 },
+      { id: 'sq:O2:a', at: from + 7_200_000, store: 'Co-op', product: 'Eggs', units: 3, cents: 900 },
+      { id: 'sq:O1:a', at: from + 3_600_000, store: 'Co-op', product: 'Eggs', units: 2, cents: 600 },
+      { id: 'cl:EDGE:l1', at: from, store: 'Co-op', product: 'Eggs', units: 1, cents: 450 },
+    ],
+    count: 6,
+    refunds: 2,
+    units: 3,
+    cents: 1050,
+    products: [{ id: 'p1', name: 'Eggs', units: 3, cents: 1050 }],
+    stores: [
+      { id: '1', name: 'Co-op', units: 2, cents: 750 },
+      { id: 'gone', name: '', units: 1, cents: 300 },
+    ],
+  });
+  expect(await report(farm, `from=${from}&to=${to}&store=1`)).toMatchObject({ count: 5, refunds: 2, units: 2, cents: 750, stores: [{ id: '1', name: 'Co-op', units: 2, cents: 750 }] });
+  expect((await call('GET', `/sales?from=${from}&to=${to}&store=not%20an%20id`, undefined, farm)).status).toBe(400);
+  expect(await report(bakery)).toEqual({ sales: [{ id: 'cl:BREAD:l1', at: from + 3_600_000, store: 'Co-op', product: 'Bread', units: 5, cents: 2500 }], count: 1, refunds: 0, units: 5, cents: 2500, products: [{ id: 'p2', name: 'Bread', units: 5, cents: 2500 }], stores: [{ id: '1', name: 'Co-op', units: 5, cents: 2500 }] });
+  expect(await report(await admin())).toEqual({ sales: [], count: 0, refunds: 0, units: 0, cents: 0, products: [], stores: [] });
+  for (const range of [`from=${to}&to=${from}`, `from=${from}&to=${from}`, `from=${from}`, `to=${to}`, `from=&to=${to}`, 'from=a&to=b', `from=${from}.5&to=${to}`])
+    expect((await call('GET', `/sales?${range}`, undefined, farm)).status).toBe(400);
+  expect((await call('GET', `/sales?from=${from}&to=${to}`, undefined, '')).status).toBe(401);
+  await call('DELETE', '/products/p1', undefined, farm);
+  await db.execute("INSERT INTO products (id, name, org_id) VALUES ('p1', 'Rye', 'bakery')");
+  expect((await report(farm)).sales.map((s: { product: string }) => s.product)).toEqual(['', '', '', '', '', '']);
+  expect((await report(farm)).cents).toBe(1050);
+  expect((await report(bakery)).sales.map((s: { id: string }) => s.id)).toEqual(['cl:BREAD:l1']);
+});
+
+test('sales recorded before they kept their vendor get it from their product on the next start', async () => {
+  await addVendor('farm', 'farm@example.com');
+  await db.batch(
+    [
+      'DROP INDEX sales_org_at',
+      'ALTER TABLE sales DROP COLUMN org_id',
+      "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Eggs', 'farm')",
+      "INSERT INTO sales VALUES ('cl:OLD:l1', '1', 'p1', 1, 300, 5, NULL), ('cl:LOST:l1', '1', 'gone', 1, 300, 5, NULL)",
+    ],
+    'write',
+  );
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  expect((await db.execute('SELECT id, org_id FROM sales ORDER BY id')).rows.map((r) => [r.id, r.org_id])).toEqual([['cl:LOST:l1', null], ['cl:OLD:l1', 'farm']]);
+});
+
+test('a refund after its product was deleted and its ID reused stays with the vendor that sold it', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const after = '2026-07-01T12:00:00Z';
+  const line = { catalog_object_id: 'V1', quantity: '2' };
+  const sold = (id: string) => ({ id, location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ ...line, uid: 'a', gross_sales_money: { amount: 600 } }] });
+  const refund = (id: string, of: string) => ({
+    id,
+    location_id: 'L1',
+    state: 'COMPLETED',
+    closed_at: after,
+    returns: [{ source_order_id: of, return_line_items: [{ ...line, uid: 'r', source_line_item_uid: 'a', gross_return_money: { amount: 600 } }] }],
+  });
+  const orders: Record<string, unknown> = { O1: sold('O1'), O2: sold('O2'), R1: refund('R1', 'O1'), R2: refund('R2', 'O2') };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders);
+  try {
+    expect((await squareEvent('O1')).status).toBe(200);
+    expect((await squareEvent('O2')).status).toBe(200);
+    await db.execute('DELETE FROM rate_limit');
+    await setPassword('farm@example.com');
+    const farm = await signIn('farm@example.com');
+    const bakery = await vendorToken('bakery', 'bakery@example.com');
+    const range = `from=${Date.parse('2026-06-01T00:00:00Z')}&to=${Date.parse('2026-08-01T00:00:00Z')}`;
+    await call('DELETE', '/products/p1', undefined, farm);
+    expect((await squareEvent('R1')).status).toBe(200);
+    expect(await json('GET', `/sales?${range}`, undefined, farm)).toMatchObject({ count: 3, units: 2, cents: 600 });
+    await db.batch(["INSERT INTO products (id, name, org_id) VALUES ('p1', 'Rye', 'bakery')", "INSERT INTO org_stores VALUES ('bakery', '1')"], 'write');
+    expect((await squareEvent('R2')).status).toBe(200);
+    expect(await json('GET', `/sales?${range}`, undefined, farm)).toMatchObject({ count: 4, units: 0, cents: 0 });
+    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, refunds: 0, units: 0, cents: 0, products: [], stores: [] });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a deleted product’s ID can’t be added again once a sale used it, and a refund of a sale with no known vendor reaches no one', async () => {
+  await sellsAt('square', '2099-01-01T00:00:00Z');
+  const after = '2026-07-01T12:00:00Z';
+  const line = { catalog_object_id: 'V1', quantity: '2' };
+  const orders: Record<string, unknown> = {
+    O1: { id: 'O1', location_id: 'L1', state: 'COMPLETED', closed_at: after, line_items: [{ ...line, uid: 'a', gross_sales_money: { amount: 600 } }] },
+    R1: { id: 'R1', location_id: 'L1', state: 'COMPLETED', closed_at: after, returns: [{ source_order_id: 'O1', return_line_items: [{ ...line, uid: 'r', source_line_item_uid: 'a', gross_return_money: { amount: 600 } }] }] },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = squareOrders(orders);
+  try {
+    expect((await squareEvent('O1')).status).toBe(200);
+    await db.execute('DELETE FROM rate_limit');
+    await setPassword('farm@example.com');
+    const farm = await signIn('farm@example.com');
+    const bakery = await vendorToken('bakery', 'bakery@example.com');
+    await call('DELETE', '/products/p1', undefined, farm);
+    const added = await json('POST', '/changes', { changes: [{ id: 'p1', kind: 'add', list: 'products', name: 'Rye' }] }, bakery);
+    expect(added.results).toEqual([{ id: 'p1', ok: false, error: 'That product or store was removed. The list is up to date now.' }]);
+    expect((await db.execute("SELECT 1 FROM products WHERE id = 'p1'")).rows.length).toBe(0);
+    await db.batch(["UPDATE sales SET org_id = NULL", "INSERT INTO products (id, name, org_id) VALUES ('p1', 'Rye', 'bakery')", "INSERT INTO org_stores VALUES ('bakery', '1')"], 'write');
+    expect((await squareEvent('R1')).status).toBe(200);
+    expect((await db.execute("SELECT org_id FROM sales WHERE id = 'sq:R1:r'")).rows.map((r) => r.org_id)).toEqual([null]);
+    const range = `from=${Date.parse('2026-06-01T00:00:00Z')}&to=${Date.parse('2026-08-01T00:00:00Z')}`;
+    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, refunds: 0, units: 0, cents: 0, products: [], stores: [] });
   } finally {
     globalThis.fetch = realFetch;
   }

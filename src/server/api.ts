@@ -8,6 +8,7 @@ import { OFF_BY_ONE } from './db';
 import { seal, tokenEncryptionKey, unseal } from './tokens';
 
 const MAX_COUNT = 1_000_000;
+const SALES_SHOWN = 500;
 const MAX_NAME = 100;
 // Products at a store with this many or fewer count as low; app.contract's `isLow` matches.
 const LOW = 3;
@@ -92,7 +93,7 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who)
     const [cols, own, args] = list === 'products' ? [', org_id', ' AND org_id = ?3', [id, name, org]] : ['', '', [id, name]];
     const [res, linked] = await db.batch(
       [
-        { sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))`, args },
+        { sql: `INSERT INTO ${list} (id, name${cols}) SELECT ?1, ?2${cols && ', ?3'} WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE id = ?1 OR (lower(name) = lower(?2)${own}))${list === 'products' ? ' AND NOT EXISTS (SELECT 1 FROM sales WHERE product_id = ?1)' : ''}`, args },
         ...(list === 'stores'
           ? [
               { sql: LINK_NAMED, args: [org, name] },
@@ -109,7 +110,7 @@ async function applyChange(db: Client, c: Record<string, unknown>, { org }: Who)
     const row = same.rows[0];
     // A resend of this add, not another row that happens to have its ID.
     if (row && String(row.id) === id) return String(row.name).toLowerCase() === name.toLowerCase() ? { r: 'applied' } : { r: 'refused', error: INVALID };
-    return { r: 'refused', error: taken(String(row?.name ?? name)) };
+    return { r: 'refused', error: row ? taken(String(row.name)) : REMOVED };
   }
   if (c.kind !== 'adjust') return { r: 'unknown' };
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
@@ -576,7 +577,7 @@ function salesWrites(store: string, sales: Sale[]): InStatement[] {
       return [
         { sql: `INSERT INTO stock_changes SELECT ?3, ?1, ${product}, ${delta}, ${now} WHERE ${when} AND ${once}`, args },
         { sql: `INSERT INTO stock SELECT ?1, product_id, max(0, delta) FROM stock_changes WHERE id = ?3 AND changes() > 0 ON CONFLICT DO UPDATE SET count = count + (SELECT delta FROM stock_changes WHERE id = ?3)`, args: [store, '', s.id] },
-        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, '') WHERE ${sells(recorded)}`, args: [...args, s.cents] },
+        { sql: `INSERT OR IGNORE INTO sales SELECT ?3, ?1, ${recorded}, -?4, ?8, ?6, nullif(?7, ''), CASE WHEN EXISTS (SELECT 1 FROM sales WHERE id = ?7) THEN (SELECT org_id FROM sales WHERE id = ?7) ELSE (SELECT org_id FROM products WHERE id = ${recorded}) END WHERE ${sells(recorded)} OR EXISTS (SELECT 1 FROM sales WHERE id = ?7)`, args: [...args, s.cents] },
       ];
     });
 }
@@ -1262,6 +1263,34 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     }
     case 'GET me':
       return send({ admin: who.admin });
+    case 'GET sales': {
+      const [from, to] = ['from', 'to'].map((k) => Number(url.searchParams.get(k) || NaN));
+      const store = url.searchParams.get('store') ?? '';
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to || (store !== '' && !isKey(store))) return send({ error: INVALID }, 400);
+      const mine = "FROM sales s LEFT JOIN products p ON p.id = s.product_id AND p.org_id = s.org_id WHERE s.org_id = ?1 AND s.at >= ?2 AND s.at < ?3 AND instr(s.id, ':cancel:') = 0 AND (?4 = '' OR s.store_id = ?4)";
+      const storeName = "coalesce((SELECT name FROM stores WHERE id = s.store_id), '')";
+      const args = [org, from, to, store];
+      const [rows, totals, products, stores] = await db.batch(
+        [
+          { sql: `SELECT s.id, s.at, s.quantity, s.price_cents, coalesce(p.name, '') AS product, ${storeName} AS store ${mine} ORDER BY s.at DESC, s.id DESC LIMIT ${SALES_SHOWN}`, args },
+          { sql: `SELECT count(*) AS n, coalesce(sum(s.quantity < 0), 0) AS refunds, coalesce(sum(s.quantity), 0) AS units, coalesce(sum(s.price_cents), 0) AS cents ${mine}`, args },
+          { sql: `SELECT s.product_id AS id, coalesce(max(p.name), '') AS name, sum(s.quantity) AS units, sum(s.price_cents) AS cents ${mine} GROUP BY s.product_id ORDER BY cents DESC, name`, args },
+          { sql: `SELECT s.store_id AS id, ${storeName} AS name, sum(s.quantity) AS units, sum(s.price_cents) AS cents ${mine} GROUP BY s.store_id ORDER BY cents DESC, name`, args },
+        ],
+        'read',
+      );
+      const sum = totals.rows[0];
+      const rollup = (r: Record<string, unknown>) => ({ id: String(r.id), name: String(r.name), units: Number(r.units), cents: Number(r.cents) });
+      return send({
+        sales: rows.rows.map((r) => ({ id: String(r.id), at: Number(r.at), store: String(r.store), product: String(r.product), units: Number(r.quantity), cents: Number(r.price_cents) })),
+        count: Number(sum?.n ?? 0),
+        refunds: Number(sum?.refunds ?? 0),
+        units: Number(sum?.units ?? 0),
+        cents: Number(sum?.cents ?? 0),
+        products: products.rows.map(rollup),
+        stores: stores.rows.map(rollup),
+      });
+    }
     case 'GET requests': {
       const rs = await db.execute({
         sql: 'SELECT id, store, owner_name, owner_email, owner_phone, register, status, reason, store_id, at FROM store_requests WHERE org_id = ? ORDER BY at DESC, rowid DESC',

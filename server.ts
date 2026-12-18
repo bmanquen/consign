@@ -50,13 +50,30 @@ if (test) {
     args: [OFF_BY_ONE, new Date().toISOString()],
   });
   const key = process.env.TOKEN_ENCRYPTION_KEY ?? '';
+  const now = new Date().toISOString();
+  const sale = (id: string, product: string, qty: number, cents: number, at: string, of: string | null = null) => ({
+    sql: "INSERT OR IGNORE INTO sales VALUES (?, 'test-market', ?, ?, ?, ?, ?, 'valley')",
+    args: [id, product, qty, cents, Date.parse(at), of],
+  });
   await db.batch(
     [
       "INSERT OR IGNORE INTO stores (id, name, register, register_merchant_id) VALUES ('test-market', 'Test Market', 'clover', 'TESTMARKET')",
       { sql: "INSERT OR IGNORE INTO clover_connections VALUES ('TESTMARKET', ?, ?, 0, 0, 'test-market')", args: [await seal(key, 'test'), await seal(key, '')] },
+      { sql: "INSERT OR IGNORE INTO organization (id, name, slug, createdAt) VALUES ('valley', 'Valley Roasters', 'valley-roasters', ?)", args: [now] },
+      { sql: "INSERT OR IGNORE INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('roaster', 'roaster@example.com', 'roaster@example.com', 1, ?1, ?1)", args: [now] },
+      { sql: "INSERT OR IGNORE INTO member (id, organizationId, userId, role, createdAt) VALUES ('roaster', 'valley', 'roaster', 'owner', ?)", args: [now] },
+      "INSERT OR IGNORE INTO products (id, name, org_id) VALUES ('valley-espresso', 'Espresso Beans', 'valley'), ('valley-decaf', 'Decaf', 'valley')",
+      "INSERT OR IGNORE INTO org_stores VALUES ('valley', 'test-market')",
+      sale('cl:BEFORE:l1', 'valley-espresso', 3, 3600, '2026-03-01T05:30:00Z'),
+      sale('cl:FIRST:l1', 'valley-espresso', 2, 2400, '2026-03-01T06:30:00Z'),
+      sale('cl:DECAF:l1', 'valley-decaf', 1, 1100, '2026-03-10T15:00:00Z'),
+      sale('sq:PICKUP:a', 'valley-decaf', 2, 2200, '2026-03-12T15:00:00Z'),
+      sale('sq:PICKUP:a:cancel:f1', 'valley-decaf', -2, -2200, '2026-03-13T15:00:00Z', 'sq:PICKUP:a'),
+      sale('sq:REFUND:r', 'valley-decaf', -2, -2200, '2026-03-13T15:00:00Z', 'sq:PICKUP:a'),
     ],
     'write',
   );
+  await ctx.internalAdapter.linkAccount({ userId: 'roaster', providerId: 'credential', accountId: 'roaster', password: await ctx.password.hash('test-password') });
   const catalog: Record<string, unknown> = {
     categories: { elements: [{ id: 'C1', name: 'Off By One' }, { id: 'C2', name: 'Another Farm' }] },
     items: {
