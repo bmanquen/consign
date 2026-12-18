@@ -1,4 +1,4 @@
-const UPDATED = 'December 17, 2026';
+const UPDATED = 'December 18, 2026';
 const CONTACT = 'brenden@offbyonelabs.dev';
 const MAIL = `<a href="mailto:${CONTACT}">${CONTACT}</a>`;
 
@@ -37,7 +37,7 @@ Opening an approve link sets a cookie in the owner's browser for up to 15 minute
 <h2>Who sees what</h2>
 <ul>
 <li>People in your business see its products, stores, stock counts and store requests.</li>
-<li>At a synced store, your business sees only the store's items in the category with your business's name (or another name for you that we approved). Sales of the items you confirm as yours lower your counts there. You never see other vendors' items or counts, and they never see yours.</li>
+<li>At a synced store, your business sees only the store's items in the category with your business's name (or another name for you that we approved). Sales of the items you confirm as yours lower your counts there, and your business sees each of those sales, with its store, product, units and price, in Sales. You never see other vendors' items, counts or sales, and they never see yours.</li>
 <li>Store names, and whether a store is synced, are shared across Consign so each business can find the stores it sells at. The owner details you enter in a store request are seen only by your business and the admin.</li>
 <li>Brenden at Off By One runs Consign and is its admin. He approves business names, answers store requests, sends store owners their approve links, and can see every business, the people in it, and a synced store's items and sales, to set stores up and help when something looks wrong.</li>
 </ul>
