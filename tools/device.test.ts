@@ -87,7 +87,7 @@ test('a store added while signing out is neither kept on the device nor sent', a
   expect(asked.filter((path) => path !== '/auth/sign-out')).toEqual([]);
 });
 
-const signIn = async (token: string) => {
+const signIn = async (token: string, old = '') => {
   globalThis.fetch = Object.assign(
     async (url: string | URL | Request, init?: RequestInit) => {
       const path = new URL(String(url)).pathname;
@@ -97,30 +97,30 @@ const signIn = async (token: string) => {
     },
     { preconnect: fetched.preconnect },
   );
-  return answer('signIn', ['vendor@example.com', 'password', ''], undefined, storage, undefined);
+  return answer('signIn', ['vendor@example.com', 'password', old], undefined, storage, undefined);
 };
 const refused = () => new Response(JSON.stringify({ error: 'Wrong team code.' }), { status: 401 });
 
-test('a refusal for an old session that arrives after a new sign-in leaves the new session’s lists', async () => {
+test('signing in forgets the last account’s lists but keeps the dropped notice, and the last account’s late load isn’t saved', async () => {
   const late = Promise.withResolvers<Response>();
   products = (auth: string) => (auth === 'Bearer old' ? late.promise : Promise.resolve(Response.json([{ id: 'p1', name: 'House Blend', out: 0, low: 0 }])));
   await signIn('old');
+  database.run("INSERT INTO seen VALUES ('stores', '[]'), ('dropped', '\"That product or store was removed.\"')");
   const old = answer('loadProducts', ['old'], undefined, storage, undefined);
   await Bun.sleep(0);
-  await signIn('new');
-  await answer('loadProducts', ['new'], undefined, storage, undefined);
-  expect(kept().seen).toEqual([{ key: 'products' }]);
-  late.resolve(refused());
+  await signIn('new', 'old');
+  expect(kept().seen).toEqual([{ key: 'dropped' }]);
+  late.resolve(Response.json([{ id: 'p9', name: 'Old Blend', out: 0, low: 0 }]));
   await old;
-  expect(kept().seen).toEqual([{ key: 'products' }]);
+  expect(kept().seen).toEqual([{ key: 'dropped' }]);
 });
 
-test('an ended session forgets its lists but keeps the reason a change was dropped', async () => {
-  products = (auth: string) => Promise.resolve(auth === 'Bearer ended' ? refused() : Response.json([{ id: 'p1', name: 'House Blend', out: 0, low: 0 }]));
-  await signIn('kept');
-  await answer('loadProducts', ['kept'], undefined, storage, undefined);
-  await signIn('ended');
-  database.run("INSERT INTO seen VALUES ('dropped', '\"That product or store was removed.\"')");
-  await answer('loadProducts', ['ended'], undefined, storage, undefined);
-  expect(kept().seen).toEqual([{ key: 'dropped' }]);
+test('a refused read leaves the session able to save once the server takes it again', async () => {
+  let refuse = true;
+  products = async () => (refuse ? refused() : Response.json([{ id: 'p1', name: 'House Blend', out: 0, low: 0 }]));
+  await signIn('member');
+  await answer('loadProducts', ['member'], undefined, storage, undefined);
+  refuse = false;
+  await answer('loadProducts', ['member'], undefined, storage, undefined);
+  expect(kept().seen).toEqual([{ key: 'products' }]);
 });
