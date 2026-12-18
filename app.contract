@@ -81,6 +81,7 @@ shape Item
   low: number
   status: string
   toConfirm: number
+  matched: number
 
 shape Names
   // Which code read this list, and whether the server refused it.
@@ -322,6 +323,11 @@ component App
   resource sales = loadSales(code, salesRange, today, fromDay, toDay, salesStore) when nav.tab == "sales" as shape Sales else empty()
   derive salesShown = sales.code == code and code != "" and not badRange
   derive salesEmpty = salesShown and current(sales) and sales.count == 0
+  derive syncedStores = stores.items.filter(x => x.status == "synced")
+  derive salesSetup = stores.code != code or stores.denied ? "" : syncedStores.length == 0 ? "sync" : syncedStores.filter(x => x.matched > 0).length == 0 ? "confirm" : ""
+  derive confirmPick = syncedStores.filter(x => x.toConfirm > 0).concat(syncedStores)
+  derive confirmId = match first(confirmPick) { case some(x) => x.id, case none => "" }
+  derive confirmName = match first(confirmPick) { case some(x) => x.name, case none => "" }
   derive manyStores = sales.stores.length > 1
   derive salesStoreName = match first(sales.stores.filter(x => x.id == salesStore and x.name != "")) { case some(x) => x.name, case none => match first(stores.items.filter(x => x.id == salesStore)) { case some(x) => x.name, case none => "this store" } }
   derive salesSummary = [plural(sales.count - sales.refunds, "sale"), sales.refunds > 0 ? plural(sales.refunds, "refund") : "", plural(sales.units, "unit"), rangeLabel(sales.from, sales.to)].filter(x => x != "").join(" · ")
@@ -617,6 +623,8 @@ component App
     salesStore = id
     salesRange = "month"
     nav = select(nav, "sales")
+  action openStoreFromSales(id: string)
+    nav = push(select(nav, "stores"), path("store", id))
   action tab(name: string)
     nav = select(nav, name)
   action follow(url: string)
@@ -1279,7 +1287,16 @@ component App
                               progress aria-label="Loading" testId="sales-loading"
                       if salesEmpty
                         column testId="sales-empty" flex=1 min-height=0 display="flex" flex-direction="column"
-                          EmptyState(symbol="symbol:chart", title="No Sales in These Dates", message="Sales of your products at synced stores show up here as the store rings them up.")
+                          if salesSetup == "sync"
+                            EmptyState(symbol="symbol:icon.storefront", title="No Synced Stores", message="Sales show up here once one of your stores syncs with its point of sale.")
+                              button press=tab("stores") testId="sales-empty-sync"
+                                text "Go to Stores"
+                          else if salesSetup == "confirm"
+                            EmptyState(symbol="symbol:checkmark", title="Confirm Your Products", message=`Sales at ${confirmName} show up here once you confirm which of its items are yours.`)
+                              button press=openStoreFromSales(confirmId) testId="sales-empty-confirm"
+                                text `Open ${confirmName}`
+                          else
+                            EmptyState(symbol="symbol:chart", title="No Sales in These Dates", message="Sales of your products at synced stores show up here as the store rings them up.")
                     else if t.name == "account"
                       list appearance="auto" listStyle="plain" flex=1 min-height=0 testId="account-home"
                         if role.admin

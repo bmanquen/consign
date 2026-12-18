@@ -980,6 +980,12 @@ test "a synced store's products are checked off and added with what's on the she
   expect state stock.lines.0.name == "Cold Brew"
   expect state stock.lines.1.name == "House Blend"
   expect state stock.lines.1.count == 12
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect tree has "sales-empty"
+  expect tree missing "sales-empty-sync"
+  expect tree missing "sales-empty-confirm"
 
 test "a vendor sees its own sales in the dates it picks, with totals after refunds"
   epoch "2026-03-15T18:00:00Z"
@@ -1022,6 +1028,15 @@ test "a vendor sees its own sales in the dates it picks, with totals after refun
   clock settle
   expect tree has "sales-empty"
   expect tree missing "sales-totals"
+  expect text "sales-empty-confirm" == "Open Test Market"
+  tap "sales-empty-confirm"
+  clock data
+  clock settle
+  expect state nav.tab == "stores"
+  expect tree has "count-here"
+  tap "tab-sales"
+  clock data
+  clock settle
   tap "range-month"
   clock data
   clock settle
@@ -1085,6 +1100,11 @@ test "the admin's business sees none of another business's sales"
   clock settle
   expect state sales.count == 0
   expect tree missing "sales-totals"
+  expect tree has "sales-empty-sync"
+  tap "sales-empty-sync"
+  clock settle
+  expect state nav.tab == "stores"
+  expect tree has "open-add"
 
 test "every store a vendor sold at can be picked, even the sixth"
   epoch "2026-03-15T18:00:00Z"
