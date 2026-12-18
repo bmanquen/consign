@@ -760,6 +760,11 @@ test "a business asks for a store, which the admin marks synced from the Admin t
   expect state stores.items.length == 1
   expect state stores.items.0.name == "Green Co-op"
   expect state stores.items.0.status == "synced"
+  tap "tab-sales"
+  clock data
+  clock settle
+  expect tree has "sales-empty-sync"
+  expect tree missing "sales-empty-confirm"
 
 test "the admin declines with a reason, and the business fixes the request and asks again"
   type "email" "admin@example.com"
@@ -1105,6 +1110,33 @@ test "the admin's business sees none of another business's sales"
   clock settle
   expect state nav.tab == "stores"
   expect tree has "open-add"
+
+test "with only the device's copy of the stores, Sales doesn't guess what's missing"
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-sales"
+  clock data
+  clock settle
+  tap "range-custom"
+  clock settle
+  type "sales-to" "2026-03-09"
+  type "sales-from" "2026-03-02"
+  clock data
+  clock settle
+  expect tree has "sales-empty-confirm"
+  fail fetch "http://127.0.0.1:8787/stores"
+  clock +10000
+  clock data
+  clock settle
+  expect state stores.offline == true
+  expect tree has "sales-empty"
+  expect tree missing "sales-empty-confirm"
+  expect tree missing "sales-empty-sync"
 
 test "every store a vendor sold at can be picked, even the sixth"
   epoch "2026-03-15T18:00:00Z"

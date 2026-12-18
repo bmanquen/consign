@@ -82,6 +82,7 @@ shape Item
   status: string
   toConfirm: number
   matched: number
+  connected: bool
 
 shape Names
   // Which code read this list, and whether the server refused it.
@@ -323,8 +324,8 @@ component App
   resource sales = loadSales(code, salesRange, today, fromDay, toDay, salesStore) when nav.tab == "sales" as shape Sales else empty()
   derive salesShown = sales.code == code and code != "" and not badRange
   derive salesEmpty = salesShown and current(sales) and sales.count == 0
-  derive syncedStores = stores.items.filter(x => x.status == "synced")
-  derive salesSetup = stores.code != code or stores.denied ? "" : syncedStores.length == 0 ? "sync" : syncedStores.filter(x => x.matched > 0).length == 0 ? "confirm" : ""
+  derive syncedStores = stores.items.filter(x => x.connected)
+  derive salesSetup = stores.code != code or stores.denied or stores.offline ? "" : syncedStores.length == 0 ? "sync" : syncedStores.filter(x => x.matched > 0).length == 0 ? "confirm" : ""
   derive confirmPick = syncedStores.filter(x => x.toConfirm > 0).concat(syncedStores)
   derive confirmId = match first(confirmPick) { case some(x) => x.id, case none => "" }
   derive confirmName = match first(confirmPick) { case some(x) => x.name, case none => "" }

@@ -45,7 +45,8 @@ const names = async (db: Client, list: List, old: boolean, org: string) =>
                  WHEN EXISTS (SELECT 1 FROM store_requests r WHERE r.org_id = ?1 AND r.store_id = s.id AND r.${OPEN}) THEN 'pending'
                  ELSE 'unsynced' END AS status,
                CASE WHEN ${CONNECTED_REGISTER} IS NULL THEN 0 ELSE (SELECT items FROM to_confirm c WHERE c.org_id = ?1 AND c.store_id = s.id) END AS to_confirm,
-               (SELECT count(DISTINCT r.product_id) FROM register_items r WHERE r.org_id = ?1 AND r.store_id = s.id) AS matched
+               (SELECT count(DISTINCT r.product_id) FROM register_items r WHERE r.org_id = ?1 AND r.store_id = s.id) AS matched,
+               ${CONNECTED_REGISTER} IS NOT NULL AS connected
              FROM stores s JOIN org_stores l ON l.store_id = s.id AND l.org_id = ?1 LEFT JOIN products p ON p.org_id = ?1 AND ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
              GROUP BY s.id ORDER BY s.name`
           : 'SELECT id, name, 0 AS out, 0 AS low FROM products WHERE org_id = ? ORDER BY name',
@@ -56,7 +57,7 @@ const names = async (db: Client, list: List, old: boolean, org: string) =>
       name: String(r.name),
       out: Number(r.out),
       low: Number(r.low),
-      ...(list === 'stores' && { status: String(r.status), toConfirm: r.to_confirm === null ? null : Number(r.to_confirm), matched: Number(r.matched) }),
+      ...(list === 'stores' && { status: String(r.status), toConfirm: r.to_confirm === null ? null : Number(r.to_confirm), matched: Number(r.matched), connected: Number(r.connected) === 1 }),
     })),
     old,
   );
