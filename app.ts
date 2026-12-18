@@ -156,6 +156,7 @@ const outbox = <T>(storage: Storage, work: (db: Awaited<ReturnType<Storage['sqli
   }
 });
 const signedOut = new Set<string>();
+let latest = '';
 const remember = (storage: Storage, code: string, key: string, value: unknown) =>
   outbox(storage, async (db) => {
     if (!signedOut.has(code)) await db.execute('INSERT INTO seen VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
@@ -174,7 +175,7 @@ async function fromDevice<T>(storage: Storage, code: string, key: string, fetchF
     const fresh = await fetchFresh(kept === undefined ? 10000 : 3000);
     if (fresh === 'denied') {
       signedOut.add(code);
-      await outbox(storage, (db) => db.execute('DELETE FROM seen'));
+      if (latest === '' || latest === code) await outbox(storage, (db) => db.execute("DELETE FROM seen WHERE key != 'dropped'"));
       return 'denied' as const;
     }
     await remember(storage, code, key, fresh);
@@ -309,6 +310,7 @@ async function session(storage: Storage, email: string, password: string, old: s
   const reply = await authPost('/auth/sign-in/email', { email, password });
   if (!reply.ok || typeof reply.token !== 'string') return { ok: false, error: reply.error || 'The server had a problem. Try again.', token: '' };
   const token = reply.token;
+  latest = token;
   if (old !== '') await outbox(storage, (db) => db.execute('UPDATE pending SET code = ? WHERE code = ?', [token, old]));
   return { ok: true, error: '', token };
 }
