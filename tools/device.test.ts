@@ -124,3 +124,45 @@ test('a refused read leaves the session able to save once the server takes it ag
   await answer('loadProducts', ['member'], undefined, storage, undefined);
   expect(kept().seen).toEqual([{ key: 'products' }]);
 });
+
+test('a tap started on the old code just before signing in still moves to the new session', async () => {
+  await signIn('old');
+  const held = Promise.withResolvers<void>();
+  const open = storage.sqlite.open;
+  storage.sqlite.open = async () => {
+    storage.sqlite.open = open;
+    await held.promise;
+    return open();
+  };
+  const tap = answer('adjustStock', ['old', 's1', 'p1', 1], undefined, storage, undefined);
+  await Bun.sleep(0);
+  const signing = signIn('new', 'old');
+  await Bun.sleep(0);
+  held.resolve();
+  await Promise.all([tap, signing]);
+  expect(database.query('SELECT code FROM pending').all()).toEqual([{ code: 'new' }]);
+});
+
+test('a change refused after signing in again still says why it was dropped', async () => {
+  await signIn('old');
+  await answer('sendWaiting', ['old'], undefined, storage, undefined);
+  database.run(`INSERT INTO pending (id, code, kind, payload) VALUES ('c1', 'old', 'adjust', '{"storeId":"s1","productId":"p1","delta":1}')`);
+  const reply = Promise.withResolvers<Response>();
+  const sentWith = fetched;
+  globalThis.fetch = Object.assign(
+    async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/changes') return reply.promise;
+      if (path === '/auth/sign-in/email') return Response.json({ token: 'new' });
+      return Response.json({ ok: true });
+    },
+    { preconnect: sentWith.preconnect },
+  );
+  const sending = answer('sendWaiting', ['old'], undefined, storage, undefined);
+  await Bun.sleep(0);
+  await answer('signIn', ['vendor@example.com', 'password', 'old'], undefined, storage, undefined);
+  reply.resolve(Response.json({ results: [{ id: 'c1', ok: false, error: 'That product or store was removed.' }] }));
+  await sending;
+  expect(kept()).toEqual({ seen: [{ key: 'dropped' }], pending: [] });
+});
+

@@ -156,9 +156,10 @@ const outbox = <T>(storage: Storage, work: (db: Awaited<ReturnType<Storage['sqli
   }
 });
 const signedOut = new Set<string>();
+const replaced = new Set<string>();
 const remember = (storage: Storage, code: string, key: string, value: unknown) =>
   outbox(storage, async (db) => {
-    if (!signedOut.has(code)) await db.execute('INSERT INTO seen VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
+    if (!signedOut.has(code) && !(replaced.has(code) && key !== 'dropped')) await db.execute('INSERT INTO seen VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
   });
 const recall = async <T>(storage: Storage, key: string): Promise<T | undefined> => {
   const rows = (await outbox(storage, (db) => db.query('SELECT value FROM seen WHERE key = ?', [key])))?.rows ?? [];
@@ -305,7 +306,7 @@ async function session(storage: Storage, email: string, password: string, old: s
   const reply = await authPost('/auth/sign-in/email', { email, password });
   if (!reply.ok || typeof reply.token !== 'string') return { ok: false, error: reply.error || 'The server had a problem. Try again.', token: '' };
   const token = reply.token;
-  signedOut.add(old);
+  replaced.add(old);
   await outbox(storage, (db) =>
     db.transaction([
       { sql: "DELETE FROM seen WHERE key != 'dropped'" },
