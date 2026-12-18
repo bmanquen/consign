@@ -172,7 +172,11 @@ async function fromDevice<T>(storage: Storage, code: string, key: string, fetchF
   const kept = await recall<T>(storage, key);
   try {
     const fresh = await fetchFresh(kept === undefined ? 10000 : 3000);
-    if (fresh === 'denied') return 'denied' as const;
+    if (fresh === 'denied') {
+      signedOut.add(code);
+      await outbox(storage, (db) => db.execute('DELETE FROM seen'));
+      return 'denied' as const;
+    }
     await remember(storage, code, key, fresh);
     return { value: fresh, offline: false };
   } catch (e) {
