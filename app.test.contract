@@ -992,24 +992,30 @@ test "a vendor sees its own sales in the dates it picks, with totals after refun
   tap "tab-sales"
   clock data
   clock settle
-  expect state fromDay == "2026-03-01"
-  expect state toDay == "2026-03-15"
+  expect state sales.from == "2026-03-01"
+  expect state sales.to == "2026-03-15"
   expect text "sales-total" == "$35.00"
-  expect text "sales-units" == "3"
-  expect state sales.count == 4
-  expect state sales.sales.0.id == "sq:REFUND:r"
-  expect state sales.sales.3.id == "cl:FIRST:l1"
+  expect text "sales-summary" == "3 sales · 1 refund · 3 units · Mar 1 – Mar 15"
+  expect state sales.days.0.day == "2026-03-13"
+  expect state sales.days.0.sales.0.id == "sq:REFUND:r"
+  expect state sales.days.3.day == "2026-03-01"
+  expect state sales.days.3.sales.0.id == "cl:FIRST:l1"
+  expect state sales.products.0.name == "Espresso Beans"
+  expect state sales.products.1.cents == 1100
   expect tree has "sale-sq:REFUND:r"
   expect tree missing "sale-sq:PICKUP:a:cancel:f1"
   expect tree missing "sale-cl:BEFORE:l1"
-  type "sales-from" "2026-02-01"
-  type "sales-to" "2026-02-28"
+  expect tree missing "sales-by-store"
+  expect tree missing "sales-from"
+  tap "range-last-month"
   clock data
   clock settle
   expect state sales.count == 1
   expect text "sales-total" == "$36.00"
+  expect state sales.days.0.day == "2026-02-28"
   expect tree has "sale-cl:BEFORE:l1"
-  expect state sales.sales.0.day == "2026-02-28"
+  tap "range-custom"
+  clock settle
   type "sales-to" "2026-03-09"
   type "sales-from" "2026-03-02"
   clock data
@@ -1027,12 +1033,41 @@ test "a From date after the To date says so instead of loading" on web
   clock settle
   tap "tab-sales"
   clock data
+  tap "range-custom"
+  clock settle
   type "sales-from" "2026-03-14"
   type "sales-to" "2026-03-10"
   clock settle
   expect text "sales-note" == "Pick a From date on or before the To date."
   expect tree missing "sales-totals"
   expect tree missing "sales-empty"
+
+test "a store's page shows what sold there this month and opens Sales for that store"
+  epoch "2026-03-15T18:00:00Z"
+  time-zone "America/Chicago"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "tab-stores"
+  clock data
+  tap "open-store-Test Market"
+  clock settle
+  clock data
+  expect text "store-sales-total" == "$35.00 · 3 units"
+  tap "store-sales"
+  clock settle
+  clock data
+  clock settle
+  expect state salesStore == "test-market"
+  expect text "sales-store" == "At Test Market"
+  expect text "sales-total" == "$35.00"
+  tap "sales-all-stores"
+  clock data
+  clock settle
+  expect state salesStore == ""
+  expect tree missing "sales-store"
 
 test "the admin's business sees none of another business's sales"
   epoch "2026-03-15T18:00:00Z"

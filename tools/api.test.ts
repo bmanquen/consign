@@ -3339,11 +3339,19 @@ test('a vendor’s sales report shows only its own sales in the range, and leave
       { id: 'cl:EDGE:l1', at: from, store: 'Co-op', product: 'Eggs', units: 1, cents: 450 },
     ],
     count: 6,
+    refunds: 2,
     units: 3,
     cents: 1050,
+    products: [{ id: 'p1', name: 'Eggs', units: 3, cents: 1050 }],
+    stores: [
+      { id: '1', name: 'Co-op', units: 2, cents: 750 },
+      { id: 'gone', name: '', units: 1, cents: 300 },
+    ],
   });
-  expect(await report(bakery)).toEqual({ sales: [{ id: 'cl:BREAD:l1', at: from + 3_600_000, store: 'Co-op', product: 'Bread', units: 5, cents: 2500 }], count: 1, units: 5, cents: 2500 });
-  expect(await report(await admin())).toEqual({ sales: [], count: 0, units: 0, cents: 0 });
+  expect(await report(farm, `from=${from}&to=${to}&store=1`)).toMatchObject({ count: 5, refunds: 2, units: 2, cents: 750, stores: [{ id: '1', name: 'Co-op', units: 2, cents: 750 }] });
+  expect((await call('GET', `/sales?from=${from}&to=${to}&store=not%20an%20id`, undefined, farm)).status).toBe(400);
+  expect(await report(bakery)).toEqual({ sales: [{ id: 'cl:BREAD:l1', at: from + 3_600_000, store: 'Co-op', product: 'Bread', units: 5, cents: 2500 }], count: 1, refunds: 0, units: 5, cents: 2500, products: [{ id: 'p2', name: 'Bread', units: 5, cents: 2500 }], stores: [{ id: '1', name: 'Co-op', units: 5, cents: 2500 }] });
+  expect(await report(await admin())).toEqual({ sales: [], count: 0, refunds: 0, units: 0, cents: 0, products: [], stores: [] });
   for (const range of [`from=${to}&to=${from}`, `from=${from}&to=${from}`, `from=${from}`, `to=${to}`, `from=&to=${to}`, 'from=a&to=b', `from=${from}.5&to=${to}`])
     expect((await call('GET', `/sales?${range}`, undefined, farm)).status).toBe(400);
   expect((await call('GET', `/sales?from=${from}&to=${to}`, undefined, '')).status).toBe(401);
@@ -3398,7 +3406,7 @@ test('a refund after its product was deleted and its ID reused stays with the ve
     await db.batch(["INSERT INTO products (id, name, org_id) VALUES ('p1', 'Rye', 'bakery')", "INSERT INTO org_stores VALUES ('bakery', '1')"], 'write');
     expect((await squareEvent('R2')).status).toBe(200);
     expect(await json('GET', `/sales?${range}`, undefined, farm)).toMatchObject({ count: 4, units: 0, cents: 0 });
-    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, units: 0, cents: 0 });
+    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, refunds: 0, units: 0, cents: 0, products: [], stores: [] });
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -3428,7 +3436,7 @@ test('a deleted product’s ID can’t be added again once a sale used it, and a
     expect((await squareEvent('R1')).status).toBe(200);
     expect((await db.execute("SELECT org_id FROM sales WHERE id = 'sq:R1:r'")).rows.map((r) => r.org_id)).toEqual([null]);
     const range = `from=${Date.parse('2026-06-01T00:00:00Z')}&to=${Date.parse('2026-08-01T00:00:00Z')}`;
-    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, units: 0, cents: 0 });
+    expect(await json('GET', `/sales?${range}`, undefined, bakery)).toEqual({ sales: [], count: 0, refunds: 0, units: 0, cents: 0, products: [], stores: [] });
   } finally {
     globalThis.fetch = realFetch;
   }

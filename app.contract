@@ -41,17 +41,33 @@ shape Time
 
 shape Sale
   id: string
-  day: string
   store: string
   product: string
   units: number
   cents: number
 
-shape Sales
+shape SaleDay
+  day: string
   sales: Sale[]
-  count: number
+
+shape Rollup
+  id: string
+  name: string
   units: number
   cents: number
+
+shape Sales
+  code: string
+  from: string
+  to: string
+  days: SaleDay[]
+  shown: number
+  count: number
+  refunds: number
+  units: number
+  cents: number
+  products: Rollup[]
+  stores: Rollup[]
 
 shape Media
   prefersReducedMotion: bool
@@ -209,7 +225,10 @@ fn requestHint(s: string): string = s == "link_sent" ? "Waiting for the owner to
 fn tabLabel(t: string): string = t == "stock" ? "Stock" : t == "products" ? "Products" : t == "sales" ? "Sales" : t == "account" ? "Account" : "Stores"
 fn tabSymbol(t: string): string = t == "stock" ? "symbol:package" : t == "products" ? "symbol:list" : t == "sales" ? "symbol:chart" : t == "account" ? "symbol:person" : "symbol:icon.storefront"
 fn money(cents: number): string = formatNumber(cents / 100, "currency", "USD")
+fn signedMoney(cents: number): string = cents < 0 ? `−${money(-cents)}` : money(cents)
+fn plural(n: number, word: string): string = n == 1 or n == -1 ? `${n} ${word}` : `${n} ${word}s`
 fn unitsLabel(n: number): string = n == 1 ? "1 unit" : n == -1 ? "1 refunded" : n < 0 ? `${-n} refunded` : `${n} units`
+fn rangeLabel(from: string, to: string): string = from == to ? formatDate(from, 0, "month-day") : `${formatDate(from, 0, "month-day")} – ${formatDate(to, 0, "month-day")}`
 fn statusTone(s: string): string = s == "declined" ? "out" : s == "requested" or s == "link_sent" ? "low" : "ok"
 fn storeLabel(s: Item): string = s.toConfirm > 0 ? `${s.toConfirm} to confirm` : s.status == "synced" ? "Synced" : s.status == "pending" ? "Sync pending" : "Unsynced"
 fn storeTone(s: Item): string = s.toConfirm > 0 or s.status == "pending" ? "low" : s.status == "synced" ? "ok" : "idle"
@@ -289,17 +308,23 @@ component App
   state matchSkipped: Choice[] = []
   state matchSent: string[] = []
   state theirName = ""
+  state salesRange = "month"
   state salesFrom = ""
   state salesTo = ""
+  state salesStore = ""
   state clockAt = 0
   resource media = exactViewport() as shape Media
   resource time = exactTime() as shape Time
   derive today = formatDate(time.epochAtZero + clockAt, time.utcOffset, "iso")
   derive fromDay = salesFrom != "" ? salesFrom : `${today.slice(0, 8)}01`
   derive toDay = salesTo != "" ? salesTo : today
-  derive badRange = fromDay > toDay
-  resource sales = loadSales(code, fromDay, toDay) when nav.tab == "sales" as shape Sales else empty()
-  derive salesReady = current(sales) and not badRange
+  derive badRange = salesRange == "custom" and fromDay > toDay
+  resource sales = loadSales(code, salesRange, today, fromDay, toDay, salesStore) when nav.tab == "sales" as shape Sales else empty()
+  derive salesShown = sales.code == code and code != "" and not badRange
+  derive salesEmpty = salesShown and current(sales) and sales.count == 0
+  derive manyStores = sales.stores.length > 1
+  derive salesStoreName = match first(stores.items.filter(x => x.id == salesStore)) { case some(x) => x.name, case none => "this store" }
+  derive salesSummary = [plural(sales.count - sales.refunds, "sale"), sales.refunds > 0 ? plural(sales.refunds, "refund") : "", plural(sales.units, "unit"), rangeLabel(sales.from, sales.to)].filter(x => x != "").join(" · ")
   resource host = whichHost() as shape Host else empty()
   resource role = loadRole(code) as shape Role else empty()
   resource orgList = loadOrgs(code, role.admin) as shape Orgs else empty()
@@ -314,6 +339,7 @@ component App
   mutation answered as shape Reply refreshes queue, orgList, stores
   mutation copied as shape Reply
   derive storeId = top(nav).name == "store" ? top(nav).params.id : ""
+  resource storeSales = loadSales(code, "month", today, "", "", storeId) when storeId != "" as shape Sales else empty()
   resource matches = loadMatches(code, storeId) when storeId != "" as shape Matches else empty()
   resource nameQueue = loadNames(code) when role.admin and nav.tab == "account" as shape NameItem[] else empty()
   mutation confirmed as shape Reply refreshes matches, stock, stores, products then afterConfirm
@@ -421,6 +447,7 @@ component App
   action pull
     clockAt = performanceNow()
     refresh sales
+    refresh storeSales
     refresh role
     refresh orgList
     refresh myRequests
@@ -580,6 +607,16 @@ component App
     salesFrom = v
   action setSalesTo(v: string)
     salesTo = v
+  action pickRange(r: string)
+    salesRange = r
+  action filterStore(id: string)
+    salesStore = id
+  action clearSalesStore
+    salesStore = ""
+  action openStoreSales(id: string)
+    salesStore = id
+    salesRange = "month"
+    nav = select(nav, "sales")
   action tab(name: string)
     nav = select(nav, name)
   action follow(url: string)
@@ -674,6 +711,10 @@ component App
     matchSkipped = []
     matchSent = []
     theirName = ""
+    salesRange = "month"
+    salesFrom = ""
+    salesTo = ""
+    salesStore = ""
     code = ""
     email = ""
     nav = open(open(nav, "/stores"), "/")
@@ -1024,6 +1065,13 @@ component App
                           text `Your request was declined: ${lastReason(myRequests, st.id)}` testId="store-reason"
                         else
                           text "You count stock here by hand. Sync it and sales lower your counts on their own."
+                      if current(storeSales) and storeSales.count > 0
+                        section
+                          button press=openStoreSales(st.id) testId="store-sales" aria-label=`Sold here this month: ${signedMoney(storeSales.cents)}, ${plural(storeSales.units, "unit")}. Open in Sales`
+                            column flex=1 min-width=0 gap=2
+                              text "Sold Here This Month"
+                              text `${signedMoney(storeSales.cents)} · ${plural(storeSales.units, "unit")}` font="-exact-footnote" color="-exact-secondary-label" font-variant-numeric="tabular-nums" testId="store-sales-total"
+                            image "symbol:forward-chevron" disclosure="always" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
                       if st.status == "synced" and (matches.store == st.id or failed(matches))
                         if failed(matches) or matches.state == "unreadable"
                           section
@@ -1090,7 +1138,7 @@ component App
               else
                 column navigationKey=`${e.id}` navigationBar=(android ? "none" : "auto") position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand"
                   // The route's first child, so on iOS it is the platform's navigation bar with a large title.
-                  Bar(title=tabLabel(t.name), saving=saving, failed=failed, offline=offline, waiting=stock.waiting, web=(host.web or android))
+                  Bar(title=tabLabel(t.name), saving=saving, failed=failed, offline=offline, waiting=stock.waiting, web=(host.web or android), quiet=(t.name == "sales"))
                   // A web page: the content keeps a readable width, centred, on a wide window.
                   column flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" position="relative"
                     // Why the last change didn't save, or that the counts shown may be old.
@@ -1163,43 +1211,73 @@ component App
                             text `${undoName} set to ${undoCount}` font="-exact-subheadline" flex=1 min-width=0 line-clamp=2
                             BrandButton(label="Undo", name="Undo", kind="quiet", wide=false, disabled=false, press=undo, id="undo")
                     else if t.name == "sales"
-                      list appearance="auto" listStyle="plain" flex=(salesReady and sales.count == 0 ? "0 0 auto" : "1 1 0px") min-height=0 testId="sales-home"
+                      list appearance="auto" listStyle="plain" flex=(salesEmpty ? "0 0 auto" : "1 1 0px") min-height=0 testId="sales-home"
                         section
-                          row
-                            text "From" flex=1
-                            input type="date" value=fromDay max=toDay change=setSalesFrom aria-label="From" testId="sales-from"
-                          row
-                            text "To" flex=1
-                            input type="date" value=toDay min=fromDay max=today change=setSalesTo aria-label="To" testId="sales-to"
+                          row gap=6 flex-wrap="wrap"
+                            Chip(label="Month", on=(salesRange == "month"), press=pickRange("month"), id="range-month")
+                            Chip(label="Last Month", on=(salesRange == "last-month"), press=pickRange("last-month"), id="range-last-month")
+                            Chip(label="30 Days", on=(salesRange == "30"), press=pickRange("30"), id="range-30")
+                            Chip(label="Custom", on=(salesRange == "custom"), press=pickRange("custom"), id="range-custom")
+                          if salesRange == "custom"
+                            row
+                              text "From" flex=1
+                              input type="date" value=fromDay max=toDay change=setSalesFrom aria-label="From" testId="sales-from"
+                            row
+                              text "To" flex=1
+                              input type="date" value=toDay min=fromDay max=today change=setSalesTo aria-label="To" testId="sales-to"
+                          if salesStore != ""
+                            row gap=12 align-items="center"
+                              text `At ${salesStoreName}` flex=1 min-width=0 overflow-wrap="break-word" testId="sales-store"
+                              BrandButton(label="All Stores", name="Show all stores", kind="quiet", wide=false, disabled=false, press=clearSalesStore, id="sales-all-stores")
                           footer
                             text (badRange ? "Pick a From date on or before the To date." : failed(sales) ? "Can’t load your sales right now. Trying again every 10 seconds." : "") role="alert" testId="sales-note"
-                        if salesReady and sales.count > 0
-                          section testId="sales-totals"
-                            row gap=16 align-items="flex-start"
-                              column flex=1 min-width=0 gap=2
-                                text "Sales" font="-exact-footnote" color="-exact-secondary-label"
-                                text money(sales.cents) font="-exact-title1" font-weight=700 color="ink.strong" font-variant-numeric="tabular-nums" overflow-wrap="break-word" testId="sales-total"
-                              column flex=1 min-width=0 gap=2
-                                text "Units" font="-exact-footnote" color="-exact-secondary-label"
-                                text `${sales.units}` font="-exact-title1" font-weight=700 color="ink.strong" font-variant-numeric="tabular-nums" testId="sales-units"
+                        if salesShown and sales.count > 0
+                          section testId="sales-totals" opacity=(current(sales) ? 1 : 0.5)
+                            column gap=2
+                              text signedMoney(sales.cents) font="-exact-large-title" font-weight=700 color="ink.strong" font-variant-numeric="tabular-nums" overflow-wrap="break-word" testId="sales-total"
+                              text salesSummary font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word" testId="sales-summary"
                             footer
-                              text (sales.count > sales.sales.length ? `After refunds. Showing the newest ${sales.sales.length} of ${sales.count} sales; pick fewer days to see the rest.` : "After refunds.") testId="sales-footnote"
-                          section
+                              text (sales.shown < sales.count ? `Showing the newest ${sales.shown} of ${sales.count}. Pick fewer days to see the rest.` : "") testId="sales-footnote"
+                          section testId="sales-by-product" opacity=(current(sales) ? 1 : 0.5)
                             header
-                              text (sales.count == 1 ? "1 Sale" : `${sales.count} Sales`)
-                            for s in sales.sales key=s.id
-                              row testId=`sale-${s.id}` gap=12 align-items="center"
-                                column flex=1 min-width=0 gap=2
-                                  text (s.product == "" ? "A removed product" : s.product) overflow-wrap="break-word"
-                                  text `${s.store == "" ? "A removed store" : s.store} · ${formatDate(s.day, 0, "medium")}` font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word"
+                              text "By Product"
+                            for p in sales.products.slice(0, 5) key=p.id
+                              row testId=`by-product-${p.id}` gap=12 align-items="center"
+                                text (p.name == "" ? "A removed product" : p.name) flex=1 min-width=0 overflow-wrap="break-word"
                                 column flex-shrink=0 align-items="flex-end" gap=2
-                                  text money(s.cents) font-variant-numeric="tabular-nums"
-                                  text unitsLabel(s.units) font="-exact-footnote" color=(s.units < 0 ? "low.ink" : "-exact-secondary-label")
-                        else if not salesReady and not badRange and not failed(sales)
+                                  text signedMoney(p.cents) font-variant-numeric="tabular-nums"
+                                  text plural(p.units, "unit") font="-exact-footnote" color="-exact-secondary-label"
+                            footer
+                              text (sales.products.length > 5 ? `${plural(sales.products.length - 5, "more product")} sold less.` : "")
+                          if manyStores
+                            section testId="sales-by-store" opacity=(current(sales) ? 1 : 0.5)
+                              header
+                                text "By Store"
+                              for b in sales.stores.slice(0, 5) key=b.id
+                                button press=filterStore(b.id) testId=`by-store-${b.id}` aria-label=`${b.name == "" ? "A removed store" : b.name}, ${signedMoney(b.cents)}. Show only this store`
+                                  text (b.name == "" ? "A removed store" : b.name) flex=1 min-width=0 overflow-wrap="break-word"
+                                  column flex-shrink=0 align-items="flex-end" gap=2
+                                    text signedMoney(b.cents) font-variant-numeric="tabular-nums"
+                                    text plural(b.units, "unit") font="-exact-footnote" color="-exact-secondary-label"
+                                  image "symbol:forward-chevron" disclosure="always" aria-hidden=true flex-shrink=0 color="-exact-tertiary-label"
+                          for d in sales.days key=d.day
+                            section testId=`day-${d.day}` opacity=(current(sales) ? 1 : 0.5)
+                              header
+                                text formatDate(d.day, 0, "medium")
+                              for s in d.sales key=s.id
+                                row testId=`sale-${s.id}` gap=12 align-items="center"
+                                  column flex=1 min-width=0 gap=2
+                                    text (s.product == "" ? "A removed product" : s.product) overflow-wrap="break-word"
+                                    if manyStores
+                                      text (s.store == "" ? "A removed store" : s.store) font="-exact-footnote" color="-exact-secondary-label" overflow-wrap="break-word"
+                                  column flex-shrink=0 align-items="flex-end" gap=2
+                                    text signedMoney(s.cents) font-variant-numeric="tabular-nums"
+                                    text unitsLabel(s.units) font="-exact-footnote" color=(s.units < 0 ? "low.ink" : "-exact-secondary-label")
+                        else if not salesShown and not badRange and not failed(sales)
                           section
                             row justify-content="center"
                               progress aria-label="Loading" testId="sales-loading"
-                      if salesReady and sales.count == 0
+                      if salesEmpty
                         column testId="sales-empty" flex=1 min-height=0 display="flex" flex-direction="column"
                           EmptyState(symbol="symbol:chart", title="No Sales in These Dates", message="Sales of your products at synced stores show up here as the store rings them up.")
                     else if t.name == "account"
@@ -1420,16 +1498,18 @@ component Bar
     offline: bool
     waiting: number
     web: bool
+    quiet: bool
   view
     // Drawn as written on the web, centred to the content's width; on a phone, the platform's bar.
     header appearance=(web ? "none" : "auto") display="flex" flex-wrap="wrap" row-gap="8px" align-items="center" box-sizing="border-box"
       padding="20px max(16px, calc((100% - 43rem) / 2 + 16px)) 12px" background-color="surface"
       text title role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong" min-width=0
       column flex=1
-      row align-items="center" gap="6px" role="status" testId="sync"
-        column width="6px" height="6px" border-radius="3px"
-          background-color=(saving ? "status.saving" : failed or offline ? "out.ink" : "status.saved")
-        text (saving ? "Saving…" : failed ? "Not saved" : offline and waiting > 0 ? `Offline · ${waiting} waiting` : offline ? "Offline" : "Saved") font-size="0.75rem" color=(failed or offline ? "out.ink" : "ink.muted") testId="sync-label"
+      if not quiet or offline
+        row align-items="center" gap="6px" role="status" testId="sync"
+          column width="6px" height="6px" border-radius="3px"
+            background-color=(saving ? "status.saving" : failed or offline ? "out.ink" : "status.saved")
+          text (saving ? "Saving…" : failed ? "Not saved" : offline and waiting > 0 ? `Offline · ${waiting} waiting` : offline ? "Offline" : "Saved") font-size="0.75rem" color=(failed or offline ? "out.ink" : "ink.muted") testId="sync-label"
 
 // An "Out of stock" or "Low" pill.
 component Level
