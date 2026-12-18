@@ -1022,6 +1022,10 @@ test "a vendor sees its own sales in the dates it picks, with totals after refun
   clock settle
   expect tree has "sales-empty"
   expect tree missing "sales-totals"
+  tap "range-month"
+  clock data
+  clock settle
+  expect text "sales-total" == "$35.00"
 
 test "a From date after the To date says so instead of loading" on web
   epoch "2026-03-15T18:00:00Z"

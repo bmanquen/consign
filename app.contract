@@ -1273,7 +1273,7 @@ component App
                                   column flex-shrink=0 align-items="flex-end" gap=2
                                     text signedMoney(s.cents) font-variant-numeric="tabular-nums"
                                     text unitsLabel(s.units) font="-exact-footnote" color=(s.units < 0 ? "low.ink" : "-exact-secondary-label")
-                        else if not salesShown and not badRange and not failed(sales)
+                        else if not current(sales) and not badRange and not failed(sales)
                           section
                             row justify-content="center"
                               progress aria-label="Loading" testId="sales-loading"
