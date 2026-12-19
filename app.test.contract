@@ -115,6 +115,25 @@ test "a saved sign-in the server no longer accepts asks again"
   clock data
   expect text "sign-in-error" == "You’ve been signed out. Sign in again to keep going."
 
+test "after a session ends, the next account to sign in never sees its stores"
+  stored code "test-code"
+  request POST "/stores" {"name": "Downtown"} as test-code
+  clock +10000
+  clock data
+  expect state stores.items.0.name == "Downtown"
+  answer fetch "http://127.0.0.1:8787/stores" with 401 {"error": "Wrong team code."}
+  clock +10000
+  clock data
+  expect text "sign-in-error" == "You’ve been signed out. Sign in again to keep going."
+  fail fetch "http://127.0.0.1:8787/stores"
+  type "email" "roaster@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  expect state stores.items.length == 0
+  expect tree has "notice"
+
 test "a phone on the old team code keeps its waiting taps when it signs in with email"
   stored code "test-code"
   request POST "/stores" {"name": "Downtown"} as test-code
