@@ -33,12 +33,13 @@ if [ -z "${EXACT_BUNDLETOOL:-}" ]; then
   export EXACT_BUNDLETOOL="$out/bundletool-all-1.18.3.jar"
   curl -fsSL -o "$EXACT_BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 fi
-mkdir "$out/app"
-cp -R app.contract app.forma app.json PrivacyInfo.xcprivacy assets "$out/app/"
-python3 -B "$EXACT/toolchain/mobile_worker.py" android "$out/app" --icon "$out/app/assets/icon/icon-1024.png" \
+export EXACT_BUNDLETOOL=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)/$(basename "$EXACT_BUNDLETOOL")
+mkdir "$out/consign"
+cp -R app.contract app.forma app.json PrivacyInfo.xcprivacy assets "$out/consign/"
+python3 -B "$EXACT/toolchain/mobile_worker.py" android "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/module" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")
-(cd "$out/app" && "$EXACT/target/debug/exact" release android --store-input "$out/module" --expect "$approval" \
+(cd "$out/consign" && "$EXACT/target/debug/exact" release android --store-input "$out/module" --expect "$approval" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/play" --json) > "$out/release.json"
 aab=$(bun -p "require('$out/release.json').artifacts.map(a => a.path).find(p => p.endsWith('.aab'))")
 mkdir -p target
