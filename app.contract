@@ -529,6 +529,8 @@ component App:
   state lastWrite = ""
   state doomedList = ""
   state doomedId = ""
+  state goingList = ""
+  state goingId = ""
   state doomedName = ""
   state leavingOrg = ""
   state leavingOrgName = ""
@@ -645,7 +647,7 @@ component App:
       if addId != "":
         addDone("")
       if removeNext:
-        removeNow()
+        removeNow(goingList, goingId)
       if deleteNext:
         deleteNow()
   mutation removed as shape Reply refreshes storeRows, productRows, stockRows
@@ -732,9 +734,9 @@ component App:
   derive requestNote = requestFailed ? writeError(failure(requested)) : askCanSend ? "The store shows up now, so you can count it by hand while you wait." : "Add the owner’s name and an email or phone number."
   derive askCanSend = askStore.trim() != "" && (askConnected || (askOwner.trim() != "" && (askEmail.trim() != "" || askPhone.trim() != "")))
 
-  action removeNow:
+  action removeNow(list: string, id: string):
     removeNext = false
-    send removed = consign.remove(code, doomedList, doomedId)
+    send removed = consign.remove(code, list, id)
   action markSlow:
     slow = true
   action markFast:
@@ -791,12 +793,12 @@ component App:
           addDone(match first(refused.filter(o => o.id == addId)) { case some(o) => (o.error != "" ? o.error : "The server refused a change."), case none => "" })
         let drained = left.filter(c => c.code == code).length == 0 || done.length < r.results.length
         if removeNext && drained:
-          removeNow()
+          removeNow(goingList, goingId)
         if deleteNext && drained:
           deleteNow()
       none:
         dropped = dropped
-  task clearSettled when settled.length > 0 && !pending(stockRows) && !failed(stockRows) && !pending(flushed):
+  task clearSettled when settled.length > 0 && !pending(stockRows) && !failed(stockRows):
     after(1, forgetSettled)
   action forgetSettled:
     settled = []
@@ -1182,11 +1184,13 @@ component App:
     showModal("remove")
   action remove:
     lastWrite = "removed"
+    goingList = doomedList
+    goingId = doomedId
     if mine.length > 0 && !failed(flushed):
       removeNext = true
       sendWaiting()
     else:
-      removeNow()
+      removeNow(doomedList, doomedId)
     if top(nav).name == "store":
       nav = back(nav)
 

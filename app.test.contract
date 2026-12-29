@@ -1775,3 +1775,60 @@ test "a tap the server refused isn't counted when the next stock read fails"
   clock settle
   expect state outbox.length == 0
   expect text "count-1" == "1"
+
+test "a delete waiting on a send removes the product that was confirmed, not one opened after"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "Decaf"}, {"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/products/2" with 200 {}
+  answer fetch "{env:API_BASE_URL}/products/1" with 200 {}
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}]}
+  defer fetch "{env:API_BASE_URL}/changes"
+  tap "plus-1"
+  tap "tab-products"
+  clock settle
+  tap "products-2-delete"
+  clock settle
+  tap "remove-confirm"
+  clock settle
+  tap "products-1-delete"
+  clock settle
+  tap "remove-cancel"
+  clock settle
+  release fetch "{env:API_BASE_URL}/changes"
+  clock data
+  clock settle
+  expect fetch "{env:API_BASE_URL}/products/2" method DELETE times == 1
+  expect fetch "{env:API_BASE_URL}/products/1" method DELETE times == 0
+
+test "two quick taps aren't counted twice when the second send's stock read fails"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}]}
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 2}]
+  defer fetch "{env:API_BASE_URL}/stores/2/stock"
+  tap "plus-1"
+  clock data
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-1", "ok": true}]}
+  defer fetch "{env:API_BASE_URL}/changes"
+  tap "plus-1"
+  release fetch "{env:API_BASE_URL}/stores/2/stock"
+  clock data
+  clock settle
+  expect text "count-1" == "3"
+  fail fetch "{env:API_BASE_URL}/stores/2/stock"
+  release fetch "{env:API_BASE_URL}/changes"
+  clock data
+  clock settle
+  expect state outbox.length == 0
+  expect text "count-1" == "3"
+
