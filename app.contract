@@ -132,7 +132,7 @@ type Role = {
 
 type Invite = {
   business: string,
-  error: string,
+  error: string = "",
 }
 
 type InviteLink = {
@@ -562,6 +562,7 @@ component App:
   state addError = ""
   state removeNext = false
   state slow = false
+  state holdSend = false
   state sendOffline = false
   state deleteNext = false
   resource media = exactViewport() as shape Media
@@ -638,7 +639,7 @@ component App:
   mutation reset as shape Reply then afterReset
   mutation verified as shape Session then afterVerify
   mutation deleted as shape Reply then afterDelete
-  mutation flushed as shape Outcomes refreshes stockRows, storeRows, productRows then afterFlush
+  mutation flushed as shape Outcomes refreshes storeRows, productRows then afterFlush
     on failed(e):
       sendOffline = e.code == "offline" || e.code == "timeout"
       if addId != "":
@@ -740,6 +741,7 @@ component App:
     slow = false
   action pull:
     clockAt = performanceNow()
+    holdSend = false
     refresh salesReply
     refresh storeSalesReply
     refresh role
@@ -748,7 +750,8 @@ component App:
     refresh queue
     refresh storeRows
     refresh productRows
-    refresh stockRows
+    if mine.length == 0:
+      refresh stockRows
     refresh nameQueue
     if matches.state == "checking" || matches.state == "unsynced" || (matches.asked.status == "waiting" && openMatches.length == 0 && doneMatches.length == 0):
       refresh matchReply
@@ -767,7 +770,7 @@ component App:
       sendList(next.filter(x => x.code == code))
     else:
       dropped = "200 changes are waiting to go out. Connect to the internet to save more."
-  task more when signedIn && mine.length > 0 && !pending(flushed) && !failed(flushed):
+  task more when signedIn && mine.length > 0 && !pending(flushed) && !failed(flushed) && !holdSend:
     after(1, sendWaiting)
   action afterFlush:
     sendOffline = false
@@ -776,9 +779,12 @@ component App:
         let done = r.results.filter(o => !o.retry)
         let taken = done.map(o => o.id)
         let refused = done.filter(o => !o.ok)
-        settled = settled.concat(outbox.filter(c => taken.includes(c.id) && c.kind == "adjust"))
+        let accepted = done.filter(o => o.ok).map(o => o.id)
+        settled = settled.concat(outbox.filter(c => accepted.includes(c.id) && c.kind == "adjust"))
         let left = outbox.filter(c => !taken.includes(c.id))
         outbox = left
+        holdSend = taken.length == 0 || done.length < r.results.length
+        refresh stockRows
         if refused.length > 0:
           dropped = match first(refused) { case some(o) => (o.error != "" ? o.error : "The server refused a change."), case none => "" }
         if addId != "" && taken.includes(addId):
@@ -1008,7 +1014,7 @@ component App:
       draftPassword = ""
       quiet = true
   action setPassword:
-    if draftOtp.length == 6 && draftPassword != "" && !pending(verified):
+    if draftOtp.length == 6 && draftPassword != "" && !pending(verified) && !pending(reset):
       if newAccount:
         send reset = visitor.finishSignup(codeSentTo, draftOtp, draftPassword, joining ? "" : draftBusiness.trim(), inviteId)
       else:

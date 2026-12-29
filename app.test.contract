@@ -989,7 +989,7 @@ test "the admin approves a new business's name from the queue"
 
 test "an invite link joins its business"
   at "/join/test-invite"
-  answer fetch "{env:API_BASE_URL}/invites/test-invite" with 200 {"business": "Off By One", "error": ""}
+  answer fetch "{env:API_BASE_URL}/invites/test-invite" with 200 {"business": "Off By One"}
   answer fetch "{env:API_BASE_URL}/signup/code" with 200 {}
   answer fetch "{env:API_BASE_URL}/signup" with 200 {}
   clock data
@@ -1501,3 +1501,277 @@ test "a delete waits until every batch of waiting changes has gone out"
   clock data
   expect state outbox.length == 0
   expect fetch "{env:API_BASE_URL}/products/2" method DELETE times == 1
+
+test "a change the server can't take yet waits for the next poll instead of resending at once"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 0}]
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": false, "retry": true}]}
+  tap "plus-1"
+  clock data
+  clock +1000
+  clock data
+  expect fetch "{env:API_BASE_URL}/changes" times == 1
+  expect state outbox.length == 1
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}]}
+  clock +10000
+  clock data
+  expect fetch "{env:API_BASE_URL}/changes" times == 2
+  expect state outbox.length == 0
+
+test "the 201st change waiting on a device is refused and says why"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 0}]
+  clock data
+  clock settle
+  fail fetch "{env:API_BASE_URL}/changes"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  expect state outbox.length == 200
+  tap "plus-1"
+  expect state outbox.length == 200
+  expect state dropped == "200 changes are waiting to go out. Connect to the internet to save more."
+
+test "a tap whose reply was lost isn't counted twice when the next poll reads the new count"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  clock data
+  clock settle
+  fail fetch "{env:API_BASE_URL}/changes"
+  tap "plus-1"
+  clock data
+  expect text "count-1" == "2"
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 2}]
+  clock +10000
+  clock data
+  expect text "count-1" == "2"
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}]}
+  clock +10000
+  clock data
+  clock settle
+  expect state outbox.length == 0
+  expect text "count-1" == "2"
+
+test "a tap the server refused isn't counted when the next stock read fails"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": false, "error": "That product was removed."}]}
+  fail fetch "{env:API_BASE_URL}/stores/2/stock"
+  tap "plus-1"
+  clock data
+  clock settle
+  expect state outbox.length == 0
+  expect text "count-1" == "1"

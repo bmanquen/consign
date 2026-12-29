@@ -1,7 +1,7 @@
 # inventory-management: an Exact 3 app
 
 Exact is not on npm. Clone https://github.com/expo/exact beside this repository, check out the commit
-`scripts/build-web.sh` pins (`EXACT_COMMIT`) and build its CLI there with `cargo build --locked -p exact-cli --bin exact`
+`scripts/build-web.sh` pins (`EXACT_COMMIT`) and build its CLI there with `cargo build --locked -p exact-cli --bin exact` (and `cargo build --locked -p contract --features ts-imports` for `contract vocab`)
 (and `bun install` once, for `exact test web`). Below, `exact` means `../exact/target/debug/exact`.
 
 `app.contract` holds the screens and the data: its `api consign` and `api visitor` blocks call the server, and
@@ -18,7 +18,7 @@ Consign (formerly Co-op Inventory): coffee stock at each store, on Turso. People
 The repo root is the Exact app (`app.contract`, `app.forma`, `app.test.contract`, `app.json`)
 plus a small Expo project that only hosts it:
 
-- `src/server/api.ts`: the REST API handler, shared by `server.ts` (local dev and Exact's tests) and
+- `src/server/api.ts`: the REST API handler, shared by `server.ts` (local dev) and
   Expo Hosting's `/api/*` (`src/app/api/[...path]+api.ts`). `src/server/db.ts` holds the tables both create.
 - `src/app/index+api.ts`, `src/app/[page]+api.ts`: answer `/`, `/products` and `/stores` with Exact's
   `shell.html`. Add a new route in `routes nav` to `PAGES` in `src/server/page.ts` too.
