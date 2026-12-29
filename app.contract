@@ -641,8 +641,8 @@ component App:
   derive waitingHere = mine.filter(c => c.kind == "adjust" && c.storeId == current).map(c => c.id).join(",")
   resource stockRows = consign.stock(code, current) with waitingHere when code != "" && current != "" keep
   derive stockBase = current(stockRows) ? stockRows.lines : mine.filter(c => c.kind == "add" && c.id == current).length > 0 ? products.items.map(p => Line(id=p.id, name=p.name, count=0)) : []
-  derive unapplied = current(stockRows) ? mine.filter(c => !stockRows.applied.includes(c.id)) : mine
-  derive counting = pending(stockRows) || failed(stockRows) ? unapplied.concat(settled) : unapplied
+  derive counted = current(stockRows) ? `|${stockRows.applied.join("|")}|` : "||"
+  derive counting = (pending(stockRows) || failed(stockRows) ? mine.concat(settled) : mine).filter(c => !counted.includes(`|${c.id}|`))
   derive stock = Stock(store=current, lines=withAdds(stockBase.map(l => Item(id=l.id, name=l.name)), mine, "products").map(l => Line(id=l.id, name=l.name, count=min(1000000, max(0, (match first(stockBase.filter(b => b.id == l.id)) { case some(b) => b.count, case none => 0 }) + pendingDelta(counting, current, l.id))))), waiting=mine.length, offline=failed(stockRows), dropped=dropped)
   mutation asked as shape Reply then afterAsk
   mutation reset as shape Reply then afterReset
