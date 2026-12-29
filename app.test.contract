@@ -8,6 +8,7 @@ answer fetch "{env:API_BASE_URL}/requests" with 200 []
 answer fetch "{env:API_BASE_URL}/request-names" with 200 []
 answer fetch "{env:API_BASE_URL}/sales" with 200 {}
 answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}, {"id": "0-0-1", "ok": true}, {"id": "0-0-2", "ok": true}, {"id": "0-0-3", "ok": true}, {"id": "0-0-4", "ok": true}, {"id": "0-0-5", "ok": true}, {"id": "0-0-6", "ok": true}, {"id": "0-0-7", "ok": true}]}
+answer call "writeHtml" with ""
 
 test "a password signs in; a wrong one is refused; sign-out asks first"
   answer fetch "{env:API_BASE_URL}/auth/sign-in/email" with 401 {"code": "INVALID_EMAIL_OR_PASSWORD", "message": "Invalid email or password"}
@@ -74,6 +75,7 @@ test "Delete Account asks for the password, says why when it fails, and signs ou
   clock settle
   tap "tab-account"
   clock settle
+  expect text "delete-error" == ""
   tap "delete-account"
   clock settle
   expect state deletePassword == ""
@@ -484,6 +486,7 @@ test "+/− taps with no connection survive a restart and reach the server once"
   clock settle
   tap "plus-1"
   clock data
+  clock settle
   expect text "count-1" == "1"
   expect text "sync-label" == "Saved"
   fail fetch "{env:API_BASE_URL}/changes"
@@ -1300,3 +1303,201 @@ test "a month of busy sales still groups by day"
   expect state sales.shown == 300
   expect state sales.days.0.sales.0.id == "s0"
   expect text "sales-total" == "$300.00"
+
+test "a tap the server took still counts when the next stock read fails"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  clock data
+  clock settle
+  expect text "count-1" == "1"
+  fail fetch "{env:API_BASE_URL}/stores/2/stock"
+  tap "plus-1"
+  clock data
+  clock settle
+  expect state outbox.length == 0
+  expect text "count-1" == "2"
+
+test "a count stops at a million, and a tap past it saves nothing"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1000000}]
+  clock data
+  clock settle
+  fail fetch "{env:API_BASE_URL}/changes"
+  tap "plus-1"
+  expect state outbox.length == 0
+  tap "minus-1"
+  expect state outbox.0.delta == -1
+  expect text "count-1" == "999999"
+
+test "switching to a store whose counts can't load never shows the last store's"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}, {"id": "1", "name": "Downtown"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 7}]
+  fail fetch "{env:API_BASE_URL}/stores/1/stock"
+  clock data
+  clock settle
+  expect text "count-1" == "7"
+  tap "store"
+  clock settle
+  tap "pick-1"
+  clock data
+  clock settle
+  expect text "store-name" == "Downtown"
+  expect tree missing "count-1"
+
+test "the invite link says when the copy didn't work"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/me" with 200 {"admin": true}
+  answer fetch "{env:API_BASE_URL}/orgs" with 200 {"orgs": [{"id": "o1", "name": "Off By One", "people": [], "stores": []}], "stores": []}
+  answer fetch "{env:API_BASE_URL}/queue" with 200 []
+  answer fetch "{env:API_BASE_URL}/names" with 200 []
+  answer fetch "{env:API_BASE_URL}/orgs/o1/invite" with 200 {"link": "http://127.0.0.1:8765/join/abc"}
+  fail call "writeHtml" as unavailable times 1
+  clock data
+  clock settle
+  tap "tab-account"
+  clock settle
+  tap "open-businesses"
+  clock settle
+  clock data
+  tap "invite-Off By One"
+  clock data
+  clock settle
+  expect text "invite-Off By One" == "Copy Invite Link"
+  expect text "invite-link-Off By One" == "Couldn’t copy the link. Select it and copy it instead. http://127.0.0.1:8765/join/abc"
+
+test "a delete waits until every batch of waiting changes has gone out"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "Decaf"}, {"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/products/2" with 200 {}
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}]}
+  defer fetch "{env:API_BASE_URL}/changes"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  tap "plus-1"
+  expect state outbox.length == 101
+  tap "tab-products"
+  clock settle
+  tap "products-2-delete"
+  clock settle
+  tap "remove-confirm"
+  answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-1", "ok": true}, {"id": "0-0-2", "ok": true}, {"id": "0-0-3", "ok": true}, {"id": "0-0-4", "ok": true}, {"id": "0-0-5", "ok": true}, {"id": "0-0-6", "ok": true}, {"id": "0-0-7", "ok": true}, {"id": "0-0-8", "ok": true}, {"id": "0-0-9", "ok": true}, {"id": "0-0-10", "ok": true}, {"id": "0-0-11", "ok": true}, {"id": "0-0-12", "ok": true}, {"id": "0-0-13", "ok": true}, {"id": "0-0-14", "ok": true}, {"id": "0-0-15", "ok": true}, {"id": "0-0-16", "ok": true}, {"id": "0-0-17", "ok": true}, {"id": "0-0-18", "ok": true}, {"id": "0-0-19", "ok": true}, {"id": "0-0-20", "ok": true}, {"id": "0-0-21", "ok": true}, {"id": "0-0-22", "ok": true}, {"id": "0-0-23", "ok": true}, {"id": "0-0-24", "ok": true}, {"id": "0-0-25", "ok": true}, {"id": "0-0-26", "ok": true}, {"id": "0-0-27", "ok": true}, {"id": "0-0-28", "ok": true}, {"id": "0-0-29", "ok": true}, {"id": "0-0-30", "ok": true}, {"id": "0-0-31", "ok": true}, {"id": "0-0-32", "ok": true}, {"id": "0-0-33", "ok": true}, {"id": "0-0-34", "ok": true}, {"id": "0-0-35", "ok": true}, {"id": "0-0-36", "ok": true}, {"id": "0-0-37", "ok": true}, {"id": "0-0-38", "ok": true}, {"id": "0-0-39", "ok": true}, {"id": "0-0-40", "ok": true}, {"id": "0-0-41", "ok": true}, {"id": "0-0-42", "ok": true}, {"id": "0-0-43", "ok": true}, {"id": "0-0-44", "ok": true}, {"id": "0-0-45", "ok": true}, {"id": "0-0-46", "ok": true}, {"id": "0-0-47", "ok": true}, {"id": "0-0-48", "ok": true}, {"id": "0-0-49", "ok": true}, {"id": "0-0-50", "ok": true}, {"id": "0-0-51", "ok": true}, {"id": "0-0-52", "ok": true}, {"id": "0-0-53", "ok": true}, {"id": "0-0-54", "ok": true}, {"id": "0-0-55", "ok": true}, {"id": "0-0-56", "ok": true}, {"id": "0-0-57", "ok": true}, {"id": "0-0-58", "ok": true}, {"id": "0-0-59", "ok": true}, {"id": "0-0-60", "ok": true}, {"id": "0-0-61", "ok": true}, {"id": "0-0-62", "ok": true}, {"id": "0-0-63", "ok": true}, {"id": "0-0-64", "ok": true}, {"id": "0-0-65", "ok": true}, {"id": "0-0-66", "ok": true}, {"id": "0-0-67", "ok": true}, {"id": "0-0-68", "ok": true}, {"id": "0-0-69", "ok": true}, {"id": "0-0-70", "ok": true}, {"id": "0-0-71", "ok": true}, {"id": "0-0-72", "ok": true}, {"id": "0-0-73", "ok": true}, {"id": "0-0-74", "ok": true}, {"id": "0-0-75", "ok": true}, {"id": "0-0-76", "ok": true}, {"id": "0-0-77", "ok": true}, {"id": "0-0-78", "ok": true}, {"id": "0-0-79", "ok": true}, {"id": "0-0-80", "ok": true}, {"id": "0-0-81", "ok": true}, {"id": "0-0-82", "ok": true}, {"id": "0-0-83", "ok": true}, {"id": "0-0-84", "ok": true}, {"id": "0-0-85", "ok": true}, {"id": "0-0-86", "ok": true}, {"id": "0-0-87", "ok": true}, {"id": "0-0-88", "ok": true}, {"id": "0-0-89", "ok": true}, {"id": "0-0-90", "ok": true}, {"id": "0-0-91", "ok": true}, {"id": "0-0-92", "ok": true}, {"id": "0-0-93", "ok": true}, {"id": "0-0-94", "ok": true}, {"id": "0-0-95", "ok": true}, {"id": "0-0-96", "ok": true}, {"id": "0-0-97", "ok": true}, {"id": "0-0-98", "ok": true}, {"id": "0-0-99", "ok": true}, {"id": "0-0-100", "ok": true}]}
+  release fetch "{env:API_BASE_URL}/changes"
+  expect fetch "{env:API_BASE_URL}/products/2" method DELETE times == 0
+  clock data
+  clock settle
+  clock data
+  expect state outbox.length == 0
+  expect fetch "{env:API_BASE_URL}/products/2" method DELETE times == 1

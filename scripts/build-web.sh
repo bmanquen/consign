@@ -22,5 +22,6 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # Exact builds only under dist/ or target/ inside the app, and `expo export` owns dist/.
 cd "$root"
 rm -rf target/web
+mkdir -p target
 "$EXACT/target/debug/exact" --static-web build . --out target/web --json > target/web.json
 rm -rf public && cp -R target/web public && mv public/index.html public/shell.html

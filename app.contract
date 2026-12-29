@@ -3,6 +3,7 @@
 // Data comes from server.ts (Turso). People sign in with email and password; phones from before
 // still hold the old shared team code, which keeps working until they sign in.
 use Badge, EmptyState from "exact:content"
+use writeHtml from "@exact/clipboard"
 
 routes nav:
   tab stock "/":
@@ -444,7 +445,7 @@ fn failMessage(code: string, reason: string) -> string = (code == "offline" || c
 fn writeError(f: Failure?) -> string = match f { case some(x) => failMessage(x.code, x.reason), case none => "" }
 fn failureCode(f: Failure?) -> string = match f { case some(x) => x.code, case none => "" }
 fn failureReason(f: Failure?) -> string = match f { case some(x) => x.reason, case none => "" }
-fn changeId(t: Time, n: number) -> string = `${t.seed}-${t.epochAtZero}-${n}`
+fn changeId(t: Time, n: number) -> string = `${t.seed}-${floor(t.epochAtZero)}-${n}`
 fn sent(c: Change) -> Sent = Sent(id=c.id, kind=c.kind, storeId=c.storeId, productId=c.productId, delta=c.delta, list=c.list, name=c.name)
 fn withAdds(rows: Item[], waiting: Change[], list: string) -> Item[] = sortBy(rows.concat(waiting.filter(c => c.kind == "add" && c.list == list && rows.filter(r => r.id == c.id).length == 0).map(c => Item(id=c.id, name=c.name, status=(list == "stores" ? "unsynced" : "")))), x => x.name)
 fn pendingDelta(waiting: Change[], store: string, product: string) -> number = sum(waiting.filter(c => c.kind == "adjust" && c.storeId == store && c.productId == product).map(c => c.delta))
@@ -519,6 +520,7 @@ component App:
   state askRegister = "unsure"
   state askSync = false
   state copiedLink = ""
+  mutation copied as shape string
   state declineId = ""
   state declineStore = ""
   state declineOrg = ""
@@ -617,6 +619,8 @@ component App:
   resource page = exactPage() as shape Page
   derive android = page.platform == "android"
   derive mine = outbox.filter(c => c.code == code)
+  derive copyDone = !pending(copied) && !failed(copied)
+  derive copyError = failed(copied) && !pending(copied) ? "Couldn’t copy the link. Select it and copy it instead." : ""
   resource storeRows = consign.stores(code) when code != "" keep
   resource productRows = consign.products(code) when code != "" keep
   derive denied = failureCode(failure(storeRows)) == "signed_out" || failureCode(failure(productRows)) == "signed_out"
@@ -627,8 +631,8 @@ component App:
   derive current = storeItems.map(s => s.id).includes(picked) ? picked : match first(storeItems) { case some(s) => s.id, case none => "" }
   derive currentName = match first(stores.items.filter(s => s.id == current)) { case some(s) => s.name, case none => "" }
   resource stockRows = consign.stock(code, current) when code != "" && current != "" keep
-  derive stockBase = current(stockRows) ? stockRows : mine.filter(c => c.kind == "add" && c.id == current).length > 0 ? products.items.map(p => Line(id=p.id, name=p.name, count=0)) : stockRows
-  derive counting = pending(stockRows) ? mine.concat(settled) : mine
+  derive stockBase = current(stockRows) ? stockRows : mine.filter(c => c.kind == "add" && c.id == current).length > 0 ? products.items.map(p => Line(id=p.id, name=p.name, count=0)) : []
+  derive counting = pending(stockRows) || failed(stockRows) ? mine.concat(settled) : mine
   derive stock = Stock(store=current, lines=withAdds(stockBase.map(l => Item(id=l.id, name=l.name)), mine, "products").map(l => Line(id=l.id, name=l.name, count=min(1000000, max(0, (match first(stockBase.filter(b => b.id == l.id)) { case some(b) => b.count, case none => 0 }) + pendingDelta(counting, current, l.id))))), waiting=mine.length, offline=failed(stockRows), dropped=dropped)
   mutation asked as shape Reply then afterAsk
   mutation reset as shape Reply then afterReset
@@ -773,18 +777,20 @@ component App:
         let taken = done.map(o => o.id)
         let refused = done.filter(o => !o.ok)
         settled = settled.concat(outbox.filter(c => taken.includes(c.id) && c.kind == "adjust"))
-        outbox = outbox.filter(c => !taken.includes(c.id))
+        let left = outbox.filter(c => !taken.includes(c.id))
+        outbox = left
         if refused.length > 0:
           dropped = match first(refused) { case some(o) => (o.error != "" ? o.error : "The server refused a change."), case none => "" }
         if addId != "" && taken.includes(addId):
           addDone(match first(refused.filter(o => o.id == addId)) { case some(o) => (o.error != "" ? o.error : "The server refused a change."), case none => "" })
-        if removeNext:
+        let drained = left.filter(c => c.code == code).length == 0 || done.length < r.results.length
+        if removeNext && drained:
           removeNow()
-        if deleteNext:
+        if deleteNext && drained:
           deleteNow()
       none:
         dropped = dropped
-  task clearSettled when settled.length > 0 && !pending(stockRows) && !pending(flushed):
+  task clearSettled when settled.length > 0 && !pending(stockRows) && !failed(stockRows) && !pending(flushed):
     after(1, forgetSettled)
   action forgetSettled:
     settled = []
@@ -927,7 +933,7 @@ component App:
       none:
         closeAdd()
   action copyLink(url: string):
-    copyText(url)
+    send copied = writeHtml(html=url.split("&").join("&amp;"), text=url)
     copiedLink = url
   action setSalesFrom(v: string):
     salesFrom = v
@@ -1064,7 +1070,6 @@ component App:
   action editDeletePassword(v: string):
     deletePassword = v
   // The server refuses a delete without the account's password.
-  // Waiting changes go out first: they're the business's, and signing out after the delete clears them.
   action deleteAccount:
     if deletePassword != "" && !pending(deleted):
       if mine.length > 0 && !failed(flushed):
@@ -1103,8 +1108,11 @@ component App:
     needsOnly = on
 
   action adjust(id: string, delta: number):
-    save(Change(id=changeId(time, made), code=code, kind="adjust", storeId=current, productId=id, delta=delta))
-    lastWrite = "adjusted"
+    let onScreen = match first(stock.lines.filter(l => l.id == id)) { case some(l) => l.count, case none => 0 }
+    let d = min(1000000, max(0, onScreen + delta)) - onScreen
+    if d != 0:
+      save(Change(id=changeId(time, made), code=code, kind="adjust", storeId=current, productId=id, delta=d))
+      lastWrite = "adjusted"
   // The field takes digits only: other characters are dropped as they're typed or pasted ("1,500" is 1500),
   // and an edit with no digits at all ("abc" over 40) leaves the field as it was.
   action editCount(id: string, count: number, v: string):
@@ -1131,8 +1139,11 @@ component App:
   // Undo takes back only this change, as +/− do, so a tap someone else made meanwhile stays.
   action undo:
     if canUndo:
-      save(Change(id=changeId(time, made), code=code, kind="adjust", storeId=undoStore, productId=undoProduct, delta=(undoBefore - undoCount)))
-      lastWrite = "adjusted"
+      let onScreen = undoStore == current ? (match first(stock.lines.filter(l => l.id == undoProduct)) { case some(l) => l.count, case none => undoCount }) : undoCount
+      let d = min(1000000, max(0, onScreen + undoBefore - undoCount)) - onScreen
+      if d != 0:
+        save(Change(id=changeId(time, made), code=code, kind="adjust", storeId=undoStore, productId=undoProduct, delta=d))
+        lastWrite = "adjusted"
     undoShown = false
   action dismissUndo:
     undoShown = false
@@ -1163,7 +1174,6 @@ component App:
     doomedId = id
     doomedName = name
     showModal("remove")
-  // Sent after what's waiting, so a store or product added here is on the server before it's deleted.
   action remove:
     lastWrite = "removed"
     if mine.length > 0 && !failed(flushed):
@@ -1331,10 +1341,10 @@ component App:
                             )
                           button press=copyInvite(o.id) aria-label=`Copy an invite link to ${o.name}` testId=`invite-${o.name}`:
                             image "symbol:copy" aria-hidden=true
-                            text (inviteOrg == o.id && inviteLink != "" && copiedLink == inviteLink  ? "Copied Invite Link" : "Copy Invite Link")
+                            text (inviteOrg == o.id && inviteLink != "" && copiedLink == inviteLink && copyDone ? "Copied Invite Link" : "Copy Invite Link")
                           if inviteOrg == o.id && (inviteLink != "" || inviteError != ""):
-                            text (inviteError != "" ? inviteError : `This link lets one person join ${o.name} within 7 days: ${inviteLink}`) font="-exact-footnote"
-                              color=(inviteError != "" ? "-exact-system-red" : "-exact-secondary-label")
+                            text (inviteError != "" ? inviteError : copyError != "" ? `${copyError} ${inviteLink}` : `This link lets one person join ${o.name} within 7 days: ${inviteLink}`) font="-exact-footnote"
+                              color=(inviteError != "" || copyError != "" ? "-exact-system-red" : "-exact-secondary-label")
                               overflow-wrap="break-word"
                               user-select="text"
                               testId=`invite-link-${o.name}`
@@ -1360,9 +1370,9 @@ component App:
                       section:
                         text "Only the admin can answer store requests."
                     else:
-                      if !pending(answered) && writeError(failure(answered)) != "":
+                      if (!pending(answered) && writeError(failure(answered)) != "") || copyError != "":
                         section:
-                          text writeError(failure(answered)) role="alert"
+                          text (writeError(failure(answered)) != "" ? writeError(failure(answered)) : copyError) role="alert"
                             color="-exact-system-red"
                             testId="queue-error"
                       if !pending(nameAnswered) && writeError(failure(nameAnswered)) != "":
@@ -1409,7 +1419,7 @@ component App:
                         QueueCard(
                           q=q,
                           copied=copiedLink,
-                          copyDone=true,
+                          copyDone=copyDone,
                           mark=answer,
                           decline=askDecline(q.id, q.store, q.orgName),
                           copy=copyLink
@@ -2139,7 +2149,7 @@ component App:
                             button press=askDelete destructive=true testId="delete-account":
                               text "Delete Account"
                             footer:
-                              text (pending(deleted) ? "" : authError(failureCode(failure(deleted)), failureReason(failure(deleted)))) role="alert"
+                              text (failed(deleted) && !pending(deleted) ? authError(failureCode(failure(deleted)), failureReason(failure(deleted))) : "") role="alert"
                                 testId="delete-error"
                     else:
                       list listStyle="plain" flex=1 min-height=0:

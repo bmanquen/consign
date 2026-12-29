@@ -5,7 +5,6 @@ const expoConfig = require('eslint-config-expo/flat');
 module.exports = defineConfig([
   expoConfig,
   {
-    // public/ is the Exact web build.
     ignores: ['dist/*', 'public/*', 'target/*'],
   },
   {

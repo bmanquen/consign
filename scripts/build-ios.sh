@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Builds the iPhone app as an App Store-signed .ipa for TestFlight, on a Mac with Xcode 27.1+ (a released one:
 # Apple refuses uploads from a beta Xcode, so set DEVELOPER_DIR when the default is a beta).
-# Usage: EXACT_APPLE_TEAM=<team ID> EXACT_APPLE_PROFILE=<App Store profile UUID> \
-#        EXACT_STORE_CERT_SHA256=<distribution certificate SHA-256> EXACT_BUILD_NUMBER=<next build number> scripts/build-ios.sh
 # Writes target/CoopInventory.ipa; upload it with `xcrun altool --upload-app` and an App Store Connect API key.
 set -euo pipefail
 : "${EXACT_APPLE_TEAM:?Set EXACT_APPLE_TEAM to the Apple team ID}"

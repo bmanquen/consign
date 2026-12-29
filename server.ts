@@ -96,6 +96,5 @@ if (test) {
   );
 }
 
-// app.ts's local API address (its default). Not imported: app.ts imports Exact's modules, which only Exact's build reads.
 Bun.serve({ hostname: '127.0.0.1', port: 8787, fetch: (req) => handle(req, db, server) });
 console.log('server.ts: http://127.0.0.1:8787');

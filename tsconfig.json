@@ -1,5 +1,4 @@
 {
   "compilerOptions": { "strict": true, "target": "ESNext", "module": "ESNext", "moduleResolution": "bundler", "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true },
-  // `tsc` checks the Expo API routes.
   "include": ["src"]
 }

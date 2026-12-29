@@ -10,6 +10,9 @@
     "android": {},
     "ios": {
       "minimumOS": "17.0",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      },
       "deviceFamily": [
         "iphone",
         "ipad"
@@ -36,6 +39,9 @@
     "API_BASE_URL"
   ],
   "web_mounted_references": true,
+  "packages": [
+    "@exact/clipboard"
+  ],
   "grants": [
     "clipboard.write"
   ],

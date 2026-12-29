@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Builds the Android app as a signed App Bundle (.aab) for Google Play, with the Android SDK (platform 36, build-tools,
-# an NDK), ANDROID_HOME and a JDK 17+; `exact release android` names what's missing.
 # Usage: EXACT_KEYSTORE=<upload keystore file> EXACT_KEYSTORE_PASSWORD=… EXACT_KEY_ALIAS=… EXACT_KEY_PASSWORD=… \
 #        EXACT_BUILD_NUMBER=<next versionCode> scripts/build-android.sh
 # Writes target/CoopInventory.aab; upload it in Play Console or with the Play Developer API.
@@ -20,7 +18,7 @@ fi
 export API_BASE_URL=${API_BASE_URL:-https://bmanquen-inventory-management.expo.app/api}
 EXACT_KEYSTORE=$(cd "$(dirname "$EXACT_KEYSTORE")" && pwd)/$(basename "$EXACT_KEYSTORE")
 export EXACT_STORE_KEYSTORE=$EXACT_KEYSTORE EXACT_STORE_ALIAS=$EXACT_KEY_ALIAS EXACT_STORE_PASSWORD=$EXACT_KEYSTORE_PASSWORD
-EXACT_STORE_CERT_SHA256=$(keytool -exportcert -keystore "$EXACT_KEYSTORE" -alias "$EXACT_KEY_ALIAS" -storepass:env EXACT_KEYSTORE_PASSWORD | shasum -a 256 | cut -d' ' -f1)
+: "${EXACT_STORE_CERT_SHA256:?Set EXACT_STORE_CERT_SHA256 to the SHA-256 of the Play upload certificate}"
 export EXACT_STORE_CERT_SHA256
 
 root=$(cd "$(dirname "$0")/.." && pwd)

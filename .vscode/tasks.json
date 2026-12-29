@@ -2,9 +2,10 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "contract: build this file",
+      "label": "contract: check this file",
       "type": "shell",
-      "command": "bun exact.mjs contract build \"${file}\"",
+      "command": "../exact/target/debug/exact check web \"${file}\"",
+      "options": { "env": { "API_BASE_URL": "http://127.0.0.1:8787" } },
       "problemMatcher": "$exact-contract",
       "presentation": {
         "reveal": "silent",
@@ -14,7 +15,7 @@
     {
       "label": "contract: format this file",
       "type": "shell",
-      "command": "bun exact.mjs contract fmt \"${file}\"",
+      "command": "../exact/target/debug/exact fmt \"${file}\"",
       "problemMatcher": "$exact-contract",
       "presentation": {
         "reveal": "silent",
@@ -24,13 +25,13 @@
     {
       "label": "app: web dev loop",
       "type": "shell",
-      "command": "bun exact.mjs web",
+      "command": "npm run web",
       "problemMatcher": "$exact-contract"
     },
     {
-      "label": "app: test on web",
+      "label": "app: tests",
       "type": "shell",
-      "command": "bun exact.mjs test web",
+      "command": "scripts/test.sh",
       "problemMatcher": [
         "$exact-contract",
         "$rustc"
@@ -41,18 +42,10 @@
       }
     },
     {
-      "label": "app: run on macOS",
-      "type": "shell",
-      "command": "bun exact.mjs mac --run",
-      "problemMatcher": [
-        "$exact-contract",
-        "$rustc"
-      ]
-    },
-    {
       "label": "app: run on an iOS simulator",
       "type": "shell",
-      "command": "bun exact.mjs ios --run",
+      "command": "../exact/target/debug/exact build ios --sdk simulator",
+      "options": { "env": { "API_BASE_URL": "http://127.0.0.1:8787" } },
       "problemMatcher": [
         "$exact-contract",
         "$rustc"
