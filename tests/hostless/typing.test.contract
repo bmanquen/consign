@@ -1,0 +1,55 @@
+size 1280x900
+answer fetch "{env:API_BASE_URL}/auth/sign-in/email" with 200 {"token": "tok-1"}
+answer fetch "{env:API_BASE_URL}/auth/sign-out" with 200 {}
+answer fetch "{env:API_BASE_URL}/me" with 200 {"admin": false}
+answer fetch "{env:API_BASE_URL}/stores" with 200 []
+answer fetch "{env:API_BASE_URL}/products" with 200 []
+answer fetch "{env:API_BASE_URL}/requests" with 200 []
+answer fetch "{env:API_BASE_URL}/request-names" with 200 []
+answer fetch "{env:API_BASE_URL}/sales" with 200 {}
+answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}, {"id": "0-0-1", "ok": true}, {"id": "0-0-2", "ok": true}, {"id": "0-0-3", "ok": true}, {"id": "0-0-4", "ok": true}, {"id": "0-0-5", "ok": true}, {"id": "0-0-6", "ok": true}, {"id": "0-0-7", "ok": true}]}
+
+test "the count field takes digits only"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}, {"id": "2", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 3}, {"id": "2", "name": "House Blend", "count": 0}]
+  clock data
+  tap "count-1"
+  type "count-1" "4o"
+  expect text "count-1" == "4"
+  type "count-1" "40"
+  type "count-1" "40a"
+  expect text "count-1" == "40"
+  type "count-1" "abc"
+  expect text "count-1" == "40"
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 1500}, {"id": "2", "name": "House Blend", "count": 0}]
+  type "count-1" "1,500"
+  defer fetch "{env:API_BASE_URL}/changes"
+  tap "count-2"
+  expect state outbox.0.delta == 1497
+  release fetch "{env:API_BASE_URL}/changes"
+  clock data
+  expect text "count-1" == "1500"
+  tap "count-1"
+  type "count-1" "abc"
+  tap "count-2"
+  clock data
+  expect fetch "{env:API_BASE_URL}/changes" times == 1
+  expect text "count-1" == "1500"
+
+test "a code pasted with spaces and words still sets the password"
+  answer fetch "{env:API_BASE_URL}/auth/email-otp/send-verification-otp" with 200 {"success": true}
+  answer fetch "{env:API_BASE_URL}/auth/email-otp/reset-password" with 200 {"success": true}
+  tap "start-reset"
+  type "email" "admin@example.com"
+  tap "send-code"
+  clock data
+  type "otp" "Code: 123 456"
+  expect state draftOtp == "123456"
+  type "new-password" "a brand new password"
+  defer fetch "{env:API_BASE_URL}/auth/email-otp/reset-password"
+  tap "set-password"
+  expect request POST "{env:API_BASE_URL}/auth/email-otp/reset-password" {"email": "admin@example.com", "otp": "123456", "password": "a brand new password"}
+  release fetch "{env:API_BASE_URL}/auth/email-otp/reset-password"

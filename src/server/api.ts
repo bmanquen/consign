@@ -978,7 +978,7 @@ const invited = async (db: Client, id: unknown) => {
 };
 const exists = async (db: Client, table: 'organization' | 'stores', id: string) => (await db.execute({ sql: `SELECT 1 FROM ${table} WHERE id = ?`, args: [id] })).rows.length > 0;
 
-async function orgs(db: Client, method: string, body: Record<string, unknown>, adminEmail: string, id?: string, sub?: string, subId?: string): Promise<Response> {
+async function orgs(db: Client, method: string, body: Record<string, unknown>, adminEmail: string, site: string, id?: string, sub?: string, subId?: string): Promise<Response> {
   const route = `${method}${id ? ' :id' : ''}${sub ? ` ${sub}` : ''}${subId ? ' :subId' : ''}`;
   if (id !== undefined && !isKey(id)) return send({ error: INVALID }, 400);
   if (subId !== undefined && !isKey(subId)) return send({ error: INVALID }, 400);
@@ -1059,7 +1059,7 @@ async function orgs(db: Client, method: string, body: Record<string, unknown>, a
         sql: "INSERT INTO invitation (id, organizationId, email, role, status, expiresAt, createdAt, inviterId) SELECT ?1, ?2, '', 'member', 'pending', ?3, ?4, id FROM user WHERE email = ?5",
         args: [invite, id, new Date(now.getTime() + INVITE_DAYS * 86_400_000).toISOString(), now.toISOString(), adminEmail.toLowerCase()],
       });
-      return send({ ok: true, id: invite }, 201);
+      return send({ ok: true, id: invite, link: `${site}/join/${invite}` }, 201);
     }
     case 'DELETE :id stores :subId':
       await db.batch(
@@ -1179,6 +1179,7 @@ export type Server = {
   adminEmail?: string;
   mail: Mail;
   later: (task: () => Promise<void>) => void;
+  site?: string;
 };
 
 // Who sent a request: a session token from email sign-in, or the old team code. Both arrive as
@@ -1205,6 +1206,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   // Expo Hosting mounts the API at /api; the local server at the root.
   const url = new URL(req.url);
   const path = url.pathname.replace(/^\/api(?=\/)/, '');
+  const apiBase = `${url.origin}${path === url.pathname ? '' : '/api'}`;
   if (path === '/health') return new Response('ok');
   const signing = server.auth.options.secret;
   if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db, server);
@@ -1230,6 +1232,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
       if (typeof given !== 'string' || !given) return send({ error: 'Enter your password to delete your account.', code: 'INVALID_PASSWORD' }, 400);
     }
     const res = await server.auth.handler(new Request(new URL(path + url.search, url.origin), { method: req.method, headers, body }));
+    if (res.status === 429) return send({ error: 'Too many tries. Wait a minute and try again.', code: 'RATE_LIMITED' }, 429);
     const out = new Response(res.body, res);
     out.headers.delete('set-cookie');
     for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
@@ -1237,7 +1240,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   }
   const who = await signedIn(req, db, server);
   // The same words as before, which builds already on phones look for.
-  if (!who) return send({ error: 'Wrong team code.' }, 401);
+  if (!who) return send({ error: 'Wrong team code.', reason: 'signed_out' }, 401);
   const { org } = who;
 
   const [, list, id, sub, subId] = path.split('/');
@@ -1246,7 +1249,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   const route = `${req.method} ${isList ? ':list' : list}${id ? '/:id' : ''}${sub ? `/${sub}` : ''}`;
   const json = req.method === 'POST' ? await req.json().catch(() => null) : null;
   const body = json !== null && typeof json === 'object' ? json : {};
-  if (list === 'orgs') return who.admin ? orgs(db, req.method, body, server.adminEmail ?? '', id, sub, subId) : send({ error: 'Only the admin can manage businesses.' }, 403);
+  if (list === 'orgs') return who.admin ? orgs(db, req.method, body, server.adminEmail ?? '', server.site ?? url.origin, id, sub, subId) : send({ error: 'Only the admin can manage businesses.' }, 403);
   const old = new URL(req.url).searchParams.get('ids') !== 'text';
 
   switch (route) {
@@ -1389,6 +1392,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
             reason: String(r.reason),
             at: Number(r.at),
             links: { square: link && `/square/connect?link=${link}`, clover: link && `/clover/connect?link=${link}` },
+            square: link && `${apiBase}/square/connect?link=${link}`,
+            clover: link && `${apiBase}/clover/connect?link=${link}`,
           };
         }),
       );

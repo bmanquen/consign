@@ -35,6 +35,7 @@ const server: Server = {
   adminEmail: test ? 'admin@example.com' : process.env.ADMIN_EMAIL,
   mail,
   later: (task) => void task(),
+  site: 'http://127.0.0.1:8765',
 };
 
 if (test) Object.assign(process.env, { TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'), CLOVER_APP_ID: 'test', CLOVER_APP_SECRET: 'test', CLOVER_ENV: '' });

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the Android app as a signed App Bundle (.aab) for Google Play, with the Android SDK (platform 37.2 and an NDK)
-# and a JDK 17+; `bun .exact/checkout/scripts/exact.mjs setup --check --platform android` names what's missing.
+# Builds the Android app as a signed App Bundle (.aab) for Google Play, with the Android SDK (platform 36, build-tools,
+# an NDK), ANDROID_HOME and a JDK 17+; `exact release android` names what's missing.
 # Usage: EXACT_KEYSTORE=<upload keystore file> EXACT_KEYSTORE_PASSWORD=… EXACT_KEY_ALIAS=… EXACT_KEY_PASSWORD=… \
 #        EXACT_BUILD_NUMBER=<next versionCode> scripts/build-android.sh
 # Writes target/CoopInventory.aab; upload it in Play Console or with the Play Developer API.
@@ -19,17 +19,28 @@ fi
 : "${EXACT_BUILD_NUMBER:?Set EXACT_BUILD_NUMBER above every versionCode uploaded to Play}"
 export API_BASE_URL=${API_BASE_URL:-https://bmanquen-inventory-management.expo.app/api}
 EXACT_KEYSTORE=$(cd "$(dirname "$EXACT_KEYSTORE")" && pwd)/$(basename "$EXACT_KEYSTORE")
+export EXACT_STORE_KEYSTORE=$EXACT_KEYSTORE EXACT_STORE_ALIAS=$EXACT_KEY_ALIAS EXACT_STORE_PASSWORD=$EXACT_KEYSTORE_PASSWORD
+EXACT_STORE_CERT_SHA256=$(keytool -exportcert -keystore "$EXACT_KEYSTORE" -alias "$EXACT_KEY_ALIAS" -storepass:env EXACT_KEYSTORE_PASSWORD | shasum -a 256 | cut -d' ' -f1)
+export EXACT_STORE_CERT_SHA256
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-# The version people see is app.json's `version`; change it there when a new store release starts.
-export EXACT_VERSION=${EXACT_VERSION:-$(bun -p 'require("./app.json").version')}
-# Build from the Exact commit build-web.sh pins (the one the tests last passed on): every upload uses a version code.
-export EXACT=${EXACT:-$root/../exact}
+version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
+EXACT=${EXACT:-$root/../exact}
 pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
-export HERMES_LEAN_SYS_MIRROR=${HERMES_LEAN_SYS_MIRROR:-https://github.com/expo/ibex2/releases/download}
-(cd "$EXACT" && bun scripts/exact.mjs setup)
-bun exact.mjs android --bundle --json
-cp target/android/app/outputs/bundle/release/app-release.aab target/CoopInventory.aab
+(cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
+out=$(mktemp -d)
+if [ -z "${EXACT_BUNDLETOOL:-}" ]; then
+  export EXACT_BUNDLETOOL="$out/bundletool-all-1.18.3.jar"
+  curl -fsSL -o "$EXACT_BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+fi
+python3 -B "$EXACT/toolchain/mobile_worker.py" android "$root" --icon assets/icon/icon-1024.png \
+  --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/module" > "$out/worker.json"
+approval=$(bun -p "require('$out/worker.json').expect")
+"$EXACT/target/debug/exact" release android --store-input "$out/module" --expect "$approval" \
+  --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/play" --json > "$out/release.json"
+aab=$(bun -p "require('$out/release.json').artifacts.map(a => a.path).find(p => p.endsWith('.aab'))")
+mkdir -p target
+cp "$aab" target/CoopInventory.aab
 echo "target/CoopInventory.aab"
