@@ -10,6 +10,9 @@
     "android": {},
     "ios": {
       "minimumOS": "17.0",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      },
       "deviceFamily": [
         "iphone",
         "ipad"
@@ -22,18 +25,27 @@
       "ios": "0"
     }
   },
-  "$schema": ".exact/checkout/scripts/app.schema.json",
   "name": "Consign",
   "short_name": "Consign",
-  "version": "1.0.0",
   "id": "dev.offbyonelabs.coopinventory",
   "start_url": "/",
   "display": "standalone",
   "app": {
     "id": "dev.offbyonelabs.coopinventory",
-    "name": "Consign"
+    "name": "Consign",
+    "version": "1.0.0"
   },
   "env": [
     "API_BASE_URL"
-  ]
+  ],
+  "web_mounted_references": true,
+  "packages": [
+    "@exact/clipboard"
+  ],
+  "grants": [
+    "clipboard.write"
+  ],
+  "web_routes": {
+    "client_shell": true
+  }
 }

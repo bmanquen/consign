@@ -1,0 +1,46 @@
+answer fetch "{env:API_BASE_URL}/auth/sign-in/email" with 200 {"token": "tok-1"}
+answer fetch "{env:API_BASE_URL}/auth/sign-out" with 200 {}
+answer fetch "{env:API_BASE_URL}/me" with 200 {"admin": false}
+answer fetch "{env:API_BASE_URL}/stores" with 200 []
+answer fetch "{env:API_BASE_URL}/products" with 200 []
+answer fetch "{env:API_BASE_URL}/requests" with 200 []
+answer fetch "{env:API_BASE_URL}/request-names" with 200 []
+answer fetch "{env:API_BASE_URL}/sales" with 200 {}
+answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}, {"id": "0-0-1", "ok": true}, {"id": "0-0-2", "ok": true}, {"id": "0-0-3", "ok": true}, {"id": "0-0-4", "ok": true}, {"id": "0-0-5", "ok": true}, {"id": "0-0-6", "ok": true}, {"id": "0-0-7", "ok": true}]}
+
+test "web store rows open the store and leave Remove to its page" on web
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores/0-0-0" with 200 {}
+  answer fetch "{env:API_BASE_URL}/stores/0-0-0/matches" with 200 {"state": "unsynced"}
+  answer fetch "{env:API_BASE_URL}/stores/0-0-0/stock" with 200 []
+  clock data
+  tap "tab-stores"
+  tap "open-add"
+  clock settle
+  type "ask-store" "Downtown"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "0-0-0", "name": "Downtown", "status": "unsynced"}]
+  tap "keep-unsynced"
+  clock data
+  clock settle
+  expect tree has "stores-0-0-0"
+  expect tree missing "stores-0-0-0-delete"
+  tap "stores-0-0-0"
+  clock settle
+  expect tree has "remove-store"
+
+test "an admin's own row has no Remove button" on web
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/me" with 200 {"admin": true}
+  answer fetch "{env:API_BASE_URL}/queue" with 200 []
+  answer fetch "{env:API_BASE_URL}/names" with 200 []
+  answer fetch "{env:API_BASE_URL}/orgs" with 200 {"orgs": [{"id": "o1", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}, {"id": "u2", "email": "sam@offbyone.example", "role": "member"}], "stores": []}], "stores": []}
+  clock data
+  tap "tab-account"
+  clock data
+  tap "open-businesses"
+  clock settle
+  clock data
+  expect tree missing "person-admin@example.com-delete"
+  expect tree has "person-sam@offbyone.example-delete"
