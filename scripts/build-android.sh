@@ -33,11 +33,13 @@ if [ -z "${EXACT_BUNDLETOOL:-}" ]; then
   export EXACT_BUNDLETOOL="$out/bundletool-all-1.18.3.jar"
   curl -fsSL -o "$EXACT_BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 fi
-python3 -B "$EXACT/toolchain/mobile_worker.py" android "$root" --icon assets/icon/icon-1024.png \
+mkdir "$out/app"
+cp -R app.contract app.forma app.json PrivacyInfo.xcprivacy assets "$out/app/"
+python3 -B "$EXACT/toolchain/mobile_worker.py" android "$out/app" --icon "$out/app/assets/icon/icon-1024.png" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/module" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")
-"$EXACT/target/debug/exact" release android --store-input "$out/module" --expect "$approval" \
-  --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/play" --json > "$out/release.json"
+(cd "$out/app" && "$EXACT/target/debug/exact" release android --store-input "$out/module" --expect "$approval" \
+  --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/play" --json) > "$out/release.json"
 aab=$(bun -p "require('$out/release.json').artifacts.map(a => a.path).find(p => p.endsWith('.aab'))")
 mkdir -p target
 cp "$aab" target/CoopInventory.aab

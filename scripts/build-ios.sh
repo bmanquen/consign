@@ -17,10 +17,12 @@ pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)
-python3 -B "$EXACT/toolchain/mobile_worker.py" ios "$root" --icon assets/icon/icon-1024.png --privacy PrivacyInfo.xcprivacy \
+mkdir "$out/app"
+cp -R app.contract app.forma app.json PrivacyInfo.xcprivacy assets "$out/app/"
+python3 -B "$EXACT/toolchain/mobile_worker.py" ios "$out/app" --icon "$out/app/assets/icon/icon-1024.png" --privacy "$out/app/PrivacyInfo.xcprivacy" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/device-input" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")
-"$EXACT/target/debug/exact" release ios --store-input "$out/device-input" --expect "$approval" --out "$out/ios-store" --json > "$out/release.json"
+(cd "$out/app" && "$EXACT/target/debug/exact" release ios --store-input "$out/device-input" --expect "$approval" --out "$out/ios-store" --json) > "$out/release.json"
 ipa=$(bun -p "require('$out/release.json').artifacts.map(a => a.path).find(p => p.endsWith('.ipa'))")
 mkdir -p target
 cp "$ipa" target/CoopInventory.ipa
