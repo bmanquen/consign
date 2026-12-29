@@ -114,7 +114,7 @@ test "a saved sign-in the server no longer accepts asks again"
 test "after a session ends, the next account to sign in never sees its stores"
   stored code "test-code"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": []}
   clock data
   expect state stores.items.0.name == "Downtown"
   answer fetch "{env:API_BASE_URL}/stores" with 401 {"error": "Wrong team code.", "reason": "signed_out"}
@@ -134,7 +134,7 @@ test "a phone on the old team code keeps its waiting taps when it signs in with 
   stored code "test-code"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 0}]}
   clock data
   clock settle
   expect tree has "upgrade"
@@ -147,7 +147,7 @@ test "a phone on the old team code keeps its waiting taps when it signs in with 
   clock data
   expect text "sync-label" == "Offline · 2 waiting"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 2}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 2}]}
   tap "start-upgrade"
   type "email" "admin@example.com"
   type "password" "test-password"
@@ -172,14 +172,14 @@ test "count stock, see what needs restocking, type a count and undo it"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}, {"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "Decaf"}, {"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]}
   clock data
   clock settle
   expect state current == "2"
   expect text "store-name" == "Airport"
   expect text "sync-label" == "Saved"
   expect disabled "minus-1"
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 2}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 2}]}
   tap "plus-1"
   tap "plus-1"
   expect text "count-1" == "2"
@@ -190,7 +190,7 @@ test "count stock, see what needs restocking, type a count and undo it"
   type "count-1" "12"
   clock data
   expect tree missing "undo-toast"
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 12}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 12}]}
   defer fetch "{env:API_BASE_URL}/changes"
   tap "count-2"
   expect state outbox.0.delta == 10
@@ -201,7 +201,7 @@ test "count stock, see what needs restocking, type a count and undo it"
   tap "filter-restock"
   expect tree missing "line-1"
   expect tree has "line-2"
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 3}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 3}]}
   defer fetch "{env:API_BASE_URL}/changes"
   tap "undo"
   expect state outbox.0.delta == -10
@@ -211,7 +211,7 @@ test "count stock, see what needs restocking, type a count and undo it"
   tap "filter-all"
   expect text "count-1" == "3"
   tap "count-1"
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 1500}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 1500}]}
   type "count-1" "1500"
   defer fetch "{env:API_BASE_URL}/changes"
   tap "count-2"
@@ -228,8 +228,8 @@ test "the store sheet searches and remembers the pick"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}, {"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 0}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "House Blend", "count": 4}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 0}]}
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 4}]}
   clock data
   clock settle
   tap "store"
@@ -248,7 +248,7 @@ test "add stores and products, delete a product"
   stored code "tok-1"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores/0-0-0/matches" with 200 {"state": "unsynced"}
-  answer fetch "{env:API_BASE_URL}/stores/0-0-0/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/0-0-0/stock" with 200 {"lines": []}
   clock data
   tap "tab-stores"
   tap "open-add"
@@ -307,7 +307,7 @@ test "add stores and products, delete a product"
   clock settle
   answer fetch "{env:API_BASE_URL}/products/0-0-1" with 200 {}
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "0-0-2", "name": "Decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/0-0-0/stock" with 200 [{"id": "0-0-2", "name": "Decaf", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/0-0-0/stock" with 200 {"lines": [{"id": "0-0-2", "name": "Decaf", "count": 0}]}
   tap "remove-confirm"
   expect fetch "{env:API_BASE_URL}/products/0-0-1" method DELETE times == 1
   clock data
@@ -322,7 +322,7 @@ test "a store and a product added offline take taps and a typed count, and reach
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 0}]}
   clock data
   clock settle
   fail fetch "{env:API_BASE_URL}/changes"
@@ -362,8 +362,8 @@ test "a store and a product added offline take taps and a typed count, and reach
   expect state outbox.4.delta == 5
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}, {"id": "0-0-1", "ok": true}, {"id": "0-0-2", "ok": true}, {"id": "0-0-3", "ok": true}, {"id": "0-0-4", "ok": true}, {"id": "0-0-5", "ok": true}]}
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "0-0-1", "name": "Airport", "status": "unsynced"}, {"id": "1", "name": "Downtown"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 0}, {"id": "0-0-0", "name": "Oat milk", "count": 0}]
-  answer fetch "{env:API_BASE_URL}/stores/0-0-1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 0}, {"id": "0-0-0", "name": "Oat milk", "count": 8}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 0}, {"id": "0-0-0", "name": "Oat milk", "count": 0}]}
+  answer fetch "{env:API_BASE_URL}/stores/0-0-1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 0}, {"id": "0-0-0", "name": "Oat milk", "count": 8}]}
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}, {"id": "0-0-0", "name": "Oat milk"}]
   clock +10000
   clock data
@@ -378,7 +378,7 @@ test "waiting changes go out at the next poll once the server answers"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}, {"id": "2", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 0}, {"id": "2", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 0}, {"id": "2", "name": "House Blend", "count": 0}]}
   clock data
   clock settle
   fail fetch "{env:API_BASE_URL}/changes"
@@ -394,7 +394,7 @@ test "waiting changes go out at the next poll once the server answers"
   expect text "sync-label" == "Offline · 3 waiting"
   expect state outbox.1.delta == 4
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}, {"id": "0-0-1", "ok": true}, {"id": "0-0-2", "ok": true}]}
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 7}, {"id": "2", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 7}, {"id": "2", "name": "House Blend", "count": 0}]}
   clock +10000
   clock data
   clock settle
@@ -405,7 +405,7 @@ test "a name someone else added while this device was offline is refused and say
   stored code "tok-1"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": []}
   clock data
   clock settle
   tap "tab-products"
@@ -421,7 +421,7 @@ test "a name someone else added while this device was offline is refused and say
   clock data
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": false, "error": "“decaf” is already on the list."}, {"id": "0-0-1", "ok": false, "error": "That product or store was removed. The list is up to date now."}]}
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "decaf", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "decaf", "count": 0}]}
   clock +10000
   clock data
   clock settle
@@ -434,13 +434,13 @@ test "a typed count the server refused offers no Undo, and signing out forgets t
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "Decaf"}, {"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "2", "name": "Decaf", "count": 12}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 12}, {"id": "1", "name": "House Blend", "count": 0}]}
   clock data
   clock settle
   expect text "count-2" == "12"
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": false, "error": "That product or store was removed. The list is up to date now."}]}
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 0}]}
   tap "count-2"
   type "count-2" "2"
   tap "count-1"
@@ -481,7 +481,7 @@ test "+/− taps with no connection survive a restart and reach the server once"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 1}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 1}]}
   clock data
   clock settle
   tap "plus-1"
@@ -509,7 +509,7 @@ test "+/− taps with no connection survive a restart and reach the server once"
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-1", "ok": true}, {"id": "0-0-2", "ok": true}, {"id": "0-0-3", "ok": true}, {"id": "0-0-4", "ok": true}]}
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 3}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 3}]}
   clock +10000
   clock data
   expect state outbox.length == 0
@@ -521,7 +521,7 @@ test "offline taps count in the store's totals; signing out warns and forgets th
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown", "out": 0, "low": 0}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 5}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 5}]}
   clock data
   clock settle
   expect state stores.items.0.low == 0
@@ -555,7 +555,7 @@ test "a tap for a product removed elsewhere is dropped and says why once"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}, {"id": "2", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 0}, {"id": "2", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 0}, {"id": "2", "name": "House Blend", "count": 0}]}
   clock data
   clock settle
   fail fetch "{env:API_BASE_URL}/changes"
@@ -563,7 +563,7 @@ test "a tap for a product removed elsewhere is dropped and says why once"
   clock data
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": false, "error": "That product or store was removed. The list is up to date now."}]}
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "2", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "2", "name": "House Blend", "count": 0}]}
   clock +10000
   clock data
   expect text "notice" == "That product or store was removed. The list is up to date now."
@@ -581,7 +581,7 @@ test "a slow server shows the device's copy after 3 seconds"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 1}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 1}]}
   clock data
   clock settle
   defer fetch "{env:API_BASE_URL}/stores/1/stock"
@@ -599,7 +599,7 @@ test "an old failed delete doesn't say Not saved once later saves work"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "Decaf"}, {"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]}
   clock data
   tap "tab-products"
   tap "products-1-delete"
@@ -611,7 +611,7 @@ test "an old failed delete doesn't say Not saved once later saves work"
   tap "tab-stock"
   clock +10000
   clock data
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "2", "name": "Decaf", "count": 1}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 1}, {"id": "1", "name": "House Blend", "count": 0}]}
   tap "plus-2"
   clock data
   expect text "count-2" == "1"
@@ -637,7 +637,7 @@ test "the admin adds a business and a person, who signs in to its stores and add
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/me" with 200 {"admin": true}
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}, {"id": "1", "name": "Downtown"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": []}
   answer fetch "{env:API_BASE_URL}/queue" with 200 []
   answer fetch "{env:API_BASE_URL}/names" with 200 []
   answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "o1", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": ["1", "2"]}, {"id": "o2", "name": "Valley Roasters", "people": [], "stores": []}], "stores": [{"id": "2", "name": "Airport"}, {"id": "1", "name": "Downtown"}]}
@@ -764,7 +764,7 @@ test "a business asks for a store, which the admin marks synced from the Admin t
   answer fetch "{env:API_BASE_URL}/names" with 200 []
   answer fetch "{env:API_BASE_URL}/requests" method GET with 200 []
   answer fetch "{env:API_BASE_URL}/requests" method POST with 200 {}
-  answer fetch "{env:API_BASE_URL}/stores/s9/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/s9/stock" with 200 {"lines": []}
   answer fetch "{env:API_BASE_URL}/stores/s9/matches" with 200 {"state": "unsynced"}
   answer fetch "{env:API_BASE_URL}/queue/q1" with 200 {}
   clock data
@@ -848,7 +848,7 @@ test "the admin declines with a reason, and the business fixes the request and a
   answer fetch "{env:API_BASE_URL}/requests" method POST with 200 {}
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "s9", "name": "Farm Stand", "status": "declined"}]
   answer fetch "{env:API_BASE_URL}/stores/s9" with 200 {}
-  answer fetch "{env:API_BASE_URL}/stores/s9/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/s9/stock" with 200 {"lines": []}
   answer fetch "{env:API_BASE_URL}/stores/s9/matches" with 200 {"state": "unsynced"}
   answer fetch "{env:API_BASE_URL}/queue" with 200 [{"id": "q1", "orgName": "Off By One", "store": "Farm Stand", "ownerName": "Sam", "ownerEmail": "", "ownerPhone": "555-010-2030", "register": "unsure", "status": "requested", "reason": "", "at": 1, "square": "", "clover": ""}]
   answer fetch "{env:API_BASE_URL}/queue/q1" with 200 {}
@@ -944,7 +944,7 @@ test "a business signs up and syncs a store straight away"
   type "ask-owner" "Pat Owner"
   type "ask-email" "pat@coop.example"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "s9", "name": "Green Co-op", "status": "pending"}]
-  answer fetch "{env:API_BASE_URL}/stores/s9/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/s9/stock" with 200 {"lines": []}
   tap "send-request"
   clock data
   clock settle
@@ -1042,7 +1042,7 @@ test "a synced store's products are checked off and added with what's on the she
   answer fetch "{env:API_BASE_URL}/request-names" with 200 [{"name": "Test Market", "connected": true}]
   answer fetch "{env:API_BASE_URL}/requests" method GET with 200 []
   answer fetch "{env:API_BASE_URL}/requests" method POST with 200 {}
-  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 {"lines": []}
   answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method POST with 200 {}
   clock data
   tap "tab-stores"
@@ -1099,7 +1099,7 @@ test "a synced store's products are checked off and added with what's on the she
   answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [{"id": "I1", "name": "HOUSE BLEND 12OZ", "confirmed": true, "productId": "p1", "count": 12}, {"id": "I2", "name": "COLD BREW", "confirmed": true, "productId": "p2", "count": 0}], "counts": []}
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "p2", "name": "Cold Brew"}, {"id": "p1", "name": "House Blend"}]
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "test-market", "name": "Test Market", "status": "synced", "connected": true, "matched": 2}]
-  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 [{"id": "p2", "name": "Cold Brew", "count": 0}, {"id": "p1", "name": "House Blend", "count": 12}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 {"lines": [{"id": "p2", "name": "Cold Brew", "count": 0}, {"id": "p1", "name": "House Blend", "count": 12}]}
   tap "match-add"
   clock data
   clock settle
@@ -1125,7 +1125,7 @@ test "a vendor sees its own sales in the dates it picks, with totals after refun
   stored code "tok-r"
   stored email "roaster@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "test-market", "name": "Test Market", "status": "synced", "connected": true}]
-  answer fetch "{env:API_BASE_URL}/stores/test-market" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 {"lines": []}
   answer fetch "{env:API_BASE_URL}/stores/test-market/matches" with 200 {"state": "ready"}
   answer fetch "{env:API_BASE_URL}/sales" with 200 {"sales": [{"id": "sq:REFUND:r", "at": 1773424800000, "store": "Test Market", "product": "Espresso Beans", "units": -1, "cents": -1000}, {"id": "sq:B:1", "at": 1773165600000, "store": "Test Market", "product": "Espresso Beans", "units": 1, "cents": 2400}, {"id": "sq:C:1", "at": 1772733600000, "store": "Test Market", "product": "House Blend", "units": 1, "cents": 1100}, {"id": "cl:FIRST:l1", "at": 1772391600000, "store": "Test Market", "product": "Espresso Beans", "units": 2, "cents": 1000}], "count": 4, "refunds": 1, "units": 3, "cents": 3500, "products": [{"id": "p1", "name": "Espresso Beans", "units": 2, "cents": 2400}, {"id": "p2", "name": "House Blend", "units": 1, "cents": 1100}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3500}]}
   clock data
@@ -1181,7 +1181,7 @@ test "a store's page shows what sold there this month and opens Sales for that s
   stored code "tok-r"
   stored email "roaster@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "test-market", "name": "Test Market", "status": "synced", "connected": true, "matched": 2}]
-  answer fetch "{env:API_BASE_URL}/stores/test-market" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 {"lines": []}
   answer fetch "{env:API_BASE_URL}/stores/test-market/matches" with 200 {"state": "ready"}
   answer fetch "{env:API_BASE_URL}/sales" with 200 {"sales": [], "count": 4, "refunds": 1, "units": 3, "cents": 3500, "products": [], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3500}]}
   clock data
@@ -1210,7 +1210,7 @@ test "a business with no synced store sees how to sync one instead of empty sale
   stored code "tok-1"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": []}
   clock data
   tap "tab-sales"
   clock data
@@ -1229,7 +1229,7 @@ test "with only the device's copy of the stores, Sales doesn't guess what's miss
   stored code "tok-r"
   stored email "roaster@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "test-market", "name": "Test Market", "status": "synced", "connected": true}]
-  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" with 200 {"lines": []}
   clock data
   tap "tab-sales"
   clock data
@@ -1309,7 +1309,7 @@ test "a tap the server took still counts when the next stock read fails"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 1}]}
   clock data
   clock settle
   expect text "count-1" == "1"
@@ -1325,7 +1325,7 @@ test "a count stops at a million, and a tap past it saves nothing"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1000000}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 1000000}]}
   clock data
   clock settle
   fail fetch "{env:API_BASE_URL}/changes"
@@ -1340,7 +1340,7 @@ test "switching to a store whose counts can't load never shows the last store's"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}, {"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 7}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 7}]}
   fail fetch "{env:API_BASE_URL}/stores/1/stock"
   clock data
   clock settle
@@ -1380,7 +1380,7 @@ test "a delete waits until every batch of waiting changes has gone out"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "Decaf"}, {"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]}
   answer fetch "{env:API_BASE_URL}/products/2" with 200 {}
   clock data
   clock settle
@@ -1507,7 +1507,7 @@ test "a change the server can't take yet waits for the next poll instead of rese
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 0}]}
   clock data
   clock settle
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": false, "retry": true}]}
@@ -1528,7 +1528,7 @@ test "the 201st change waiting on a device is refused and says why"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 0}]}
   clock data
   clock settle
   fail fetch "{env:API_BASE_URL}/changes"
@@ -1742,14 +1742,14 @@ test "a tap whose reply was lost isn't counted twice when the next poll reads th
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 1}]}
   clock data
   clock settle
   fail fetch "{env:API_BASE_URL}/changes"
   tap "plus-1"
   clock data
   expect text "count-1" == "2"
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 2}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 2}], "applied": ["0-0-0"]}
   clock +10000
   clock data
   expect text "count-1" == "2"
@@ -1765,7 +1765,7 @@ test "a tap the server refused isn't counted when the next stock read fails"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 1}]}
   clock data
   clock settle
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": false, "error": "That product was removed."}]}
@@ -1781,7 +1781,7 @@ test "a delete waiting on a send removes the product that was confirmed, not one
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "2", "name": "Decaf"}, {"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "2", "name": "Decaf", "count": 0}, {"id": "1", "name": "House Blend", "count": 0}]}
   answer fetch "{env:API_BASE_URL}/products/2" with 200 {}
   answer fetch "{env:API_BASE_URL}/products/1" with 200 {}
   clock data
@@ -1810,11 +1810,11 @@ test "two quick taps aren't counted twice when the second send's stock read fail
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 1}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 1}]}
   clock data
   clock settle
   answer fetch "{env:API_BASE_URL}/changes" with 200 {"results": [{"id": "0-0-0", "ok": true}]}
-  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 [{"id": "1", "name": "House Blend", "count": 2}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 2}]}
   defer fetch "{env:API_BASE_URL}/stores/2/stock"
   tap "plus-1"
   clock data
@@ -1831,4 +1831,32 @@ test "two quick taps aren't counted twice when the second send's stock read fail
   clock settle
   expect state outbox.length == 0
   expect text "count-1" == "3"
+
+test "a tap whose reply was lost isn't counted twice after switching stores"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "2", "name": "Airport"}, {"id": "1", "name": "Downtown"}]
+  answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "House Blend"}]
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 1}]}
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 5}]}
+  clock data
+  clock settle
+  fail fetch "{env:API_BASE_URL}/changes"
+  tap "plus-1"
+  clock data
+  expect text "count-1" == "2"
+  tap "store"
+  clock settle
+  tap "pick-1"
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/stores/2/stock" with 200 {"lines": [{"id": "1", "name": "House Blend", "count": 2}], "applied": ["0-0-0"]}
+  tap "store"
+  clock settle
+  tap "pick-2"
+  clock data
+  clock settle
+  expect state outbox.length == 1
+  expect text "count-1" == "2"
+  expect fetch "{env:API_BASE_URL}/stores/2/stock?ids=text&waiting=0-0-0" times == 2
 

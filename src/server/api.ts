@@ -1658,11 +1658,20 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     case 'GET :list/:id/stock': {
       if (list !== 'stores' || !isKey(id)) break;
       if (!(await db.execute({ sql: 'SELECT 1 FROM org_stores WHERE org_id = ? AND store_id = ?', args: [org, id] })).rows.length) return removed();
-      const rs = await db.execute({
-        sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? WHERE p.org_id = ? ORDER BY p.name',
-        args: [id, org],
-      });
-      return send(forOld(rs.rows.map((r) => ({ id: r.id, name: String(r.name), count: Number(r.count) })), old));
+      const asked = new URL(req.url).searchParams.get('waiting');
+      const waiting = (asked ?? '').split(',').filter(isKey).slice(0, 200);
+      const [rs, seen] = await db.batch(
+        [
+          {
+            sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? WHERE p.org_id = ? ORDER BY p.name',
+            args: [id, org],
+          },
+          { sql: `SELECT id FROM stock_changes WHERE id IN (${waiting.map(() => '?').join(', ') || "''"})`, args: waiting },
+        ],
+        'read',
+      );
+      const lines = forOld(rs.rows.map((r) => ({ id: r.id, name: String(r.name), count: Number(r.count) })), old);
+      return send(asked === null ? lines : { lines, applied: seen.rows.map((r) => String(r.id)) });
     }
     // A typed count from a build already on a phone, which sends the number itself.
     case 'POST set': {

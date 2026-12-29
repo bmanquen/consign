@@ -14,7 +14,7 @@ test "the count field takes digits only"
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores" with 200 [{"id": "1", "name": "Downtown"}]
   answer fetch "{env:API_BASE_URL}/products" with 200 [{"id": "1", "name": "Decaf"}, {"id": "2", "name": "House Blend"}]
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 3}, {"id": "2", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 3}, {"id": "2", "name": "House Blend", "count": 0}]}
   clock data
   tap "count-1"
   type "count-1" "4o"
@@ -24,7 +24,7 @@ test "the count field takes digits only"
   expect text "count-1" == "40"
   type "count-1" "abc"
   expect text "count-1" == "40"
-  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 [{"id": "1", "name": "Decaf", "count": 1500}, {"id": "2", "name": "House Blend", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/1/stock" with 200 {"lines": [{"id": "1", "name": "Decaf", "count": 1500}, {"id": "2", "name": "House Blend", "count": 0}]}
   type "count-1" "1,500"
   defer fetch "{env:API_BASE_URL}/changes"
   tap "count-2"

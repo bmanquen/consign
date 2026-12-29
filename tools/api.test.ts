@@ -128,6 +128,15 @@ test('a batch of changes applies in order, once each, and stops at a kind it doe
   expect((await call('POST', '/changes', { changes: [] })).status).toBe(400);
 });
 
+test('a stock read says which of the waiting changes it already counts', async () => {
+  await addStore('Downtown');
+  await call('POST', '/products', { name: 'Decaf' });
+  await json('POST', '/changes', { changes: [{ id: 'c1', kind: 'adjust', storeId: 1, productId: 1, delta: 2 }] });
+  expect(await json('GET', '/stores/1/stock?ids=text&waiting=c1,c9,bad%20id')).toEqual({ lines: [{ id: '1', name: 'Decaf', count: 2 }], applied: ['c1'] });
+  expect(await json('GET', '/stores/1/stock?ids=text&waiting=')).toEqual({ lines: [{ id: '1', name: 'Decaf', count: 2 }], applied: [] });
+  expect(await json('GET', '/stores/1/stock?ids=text')).toEqual([{ id: '1', name: 'Decaf', count: 2 }]);
+});
+
 test('a store or product added on a phone keeps its UUID, and a name already on the list is refused', async () => {
   const batch = async (changes: unknown[]) => (await json('POST', '/changes', { changes })).results;
   const add = (id: string, list: string, name: string) => ({ id, kind: 'add', list, name });

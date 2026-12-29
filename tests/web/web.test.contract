@@ -13,7 +13,7 @@ test "web store rows open the store and leave Remove to its page" on web
   stored email "admin@example.com"
   answer fetch "{env:API_BASE_URL}/stores/0-0-0" with 200 {}
   answer fetch "{env:API_BASE_URL}/stores/0-0-0/matches" with 200 {"state": "unsynced"}
-  answer fetch "{env:API_BASE_URL}/stores/0-0-0/stock" with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/0-0-0/stock" with 200 {"lines": []}
   clock data
   tap "tab-stores"
   tap "open-add"
