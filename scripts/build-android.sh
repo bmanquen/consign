@@ -24,7 +24,7 @@ export EXACT_STORE_CERT_SHA256
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
-EXACT=${EXACT:-$root/../exact}
+EXACT=$(cd "${EXACT:-$root/../exact}" && pwd)
 pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
