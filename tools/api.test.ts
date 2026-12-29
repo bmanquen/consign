@@ -131,8 +131,9 @@ test('a batch of changes applies in order, once each, and stops at a kind it doe
 test('a stock read says which of the waiting changes it already counts', async () => {
   await addStore('Downtown');
   await call('POST', '/products', { name: 'Decaf' });
-  await json('POST', '/changes', { changes: [{ id: 'c1', kind: 'adjust', storeId: 1, productId: 1, delta: 2 }] });
-  expect(await json('GET', '/stores/1/stock?ids=text&waiting=c1,c9,bad%20id')).toEqual({ lines: [{ id: '1', name: 'Decaf', count: 2 }], applied: ['c1'] });
+  await addStore('Uptown');
+  await json('POST', '/changes', { changes: [{ id: 'c1', kind: 'adjust', storeId: 1, productId: 1, delta: 2 }, { id: 'c2', kind: 'adjust', storeId: 2, productId: 1, delta: 1 }] });
+  expect(await json('GET', '/stores/1/stock?ids=text&waiting=c1,c2,c9,bad%20id')).toEqual({ lines: [{ id: '1', name: 'Decaf', count: 2 }], applied: ['c1'] });
   expect(await json('GET', '/stores/1/stock?ids=text&waiting=')).toEqual({ lines: [{ id: '1', name: 'Decaf', count: 2 }], applied: [] });
   expect(await json('GET', '/stores/1/stock?ids=text')).toEqual([{ id: '1', name: 'Decaf', count: 2 }]);
 });

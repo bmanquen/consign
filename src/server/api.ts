@@ -1666,7 +1666,7 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
             sql: 'SELECT p.id, p.name, coalesce(s.count, 0) AS count FROM products p LEFT JOIN stock s ON s.product_id = p.id AND s.store_id = ? WHERE p.org_id = ? ORDER BY p.name',
             args: [id, org],
           },
-          { sql: `SELECT id FROM stock_changes WHERE id IN (${waiting.map(() => '?').join(', ') || "''"})`, args: waiting },
+          { sql: `SELECT id FROM stock_changes WHERE store_id = ? AND id IN (${waiting.map(() => '?').join(', ') || "''"})`, args: [id, ...waiting] },
         ],
         'read',
       );
