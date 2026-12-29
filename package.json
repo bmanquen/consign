@@ -3,8 +3,6 @@
   "version": "1.0.0",
   "main": "expo-router/entry",
   "dependencies": {
-    "@exact/background": "file:.exact/checkout/packages/background",
-    "@exact/clipboard": "file:.exact/checkout/packages/clipboard",
     "@libsql/client": "0.18.0",
     "better-auth": "1.7.29",
     "expo": "58.1.0",
@@ -28,8 +26,8 @@
     "typescript": "6.0.3"
   },
   "scripts": {
-    "web": "bun exact.mjs web",
-    "test": "bun exact.mjs test web",
+    "web": "exact dev web",
+    "test": "exact test",
     "lint": "expo lint ."
   },
   "private": true

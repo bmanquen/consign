@@ -1,6 +1,6 @@
 # Consign
 
-App for tracking coffee product stock at each store. Data lives in Turso; every device signs in with a shared team code.
+App for tracking coffee product stock at each store. Data lives in Turso; people sign in with email and password, and each device keeps a copy so it works offline.
 
 The app was called Co-op Inventory. Only the name people see changed (`name`, `short_name` and `app.name` in `app.json`). The identifiers keep the old name on purpose: the bundle ID and Android package `dev.offbyonelabs.coopinventory` (fixed once uploaded to TestFlight and Play), the Expo slug `inventory-management` and its EAS project, and the production URL `bmanquen-inventory-management.expo.app`.
 
@@ -22,13 +22,15 @@ npx expo export --platform web && npx eas-cli@latest deploy --prod --environment
 
 ## The app (Expo Exact)
 
-The repo root is an [Expo Exact](https://github.com/expo/exact) app: `app.contract` (the screens), `app.ts` (the data module), `app.forma` (colours and icons), `app.test.contract` (tests) and `app.json` (Exact's manifest). Beside it is a small Expo project that only hosts it: `app.config.json` is Expo's config, and Expo Router serves the API at `/api/*` (`src/app/api/[...path]+api.ts`, handler in `src/server/api.ts`) plus the app's page at `/`, `/products` and `/stores`.
+The repo root is an [Expo Exact](https://github.com/expo/exact) 3 app: `app.contract` (the screens, the state the device keeps, and the API calls), `app.forma` (colours and icons), `app.test.contract` (tests) and `app.json` (Exact's manifest). Beside it is a small Expo project that only hosts it: `app.config.json` is Expo's config, and Expo Router serves the API at `/api/*` (`src/app/api/[...path]+api.ts`, handler in `src/server/api.ts`) plus the app's pages (`src/server/page.ts` answers each URL with the page Exact built for it).
 
-`scripts/build-web.sh` builds the app into `public/`, and `expo export` ships that page beside the API. Both EAS workflows run the script before deploying; `API_BASE_URL` picks which site's API the page calls. Exact is not on npm, so the script clones expo/exact at a pinned commit and needs Rust (it installs rustup) and Bun.
+`scripts/build-web.sh` builds the app into `public/`, and `expo export` ships that page beside the API. Both EAS workflows run the script before deploying; `API_BASE_URL` picks which site's API the page calls. Exact is not on npm, so the script clones expo/exact at a pinned commit and installs its `exact` CLI, which needs Rust (it installs rustup) and Bun.
 
-There is no Expo Go: Expo Go can't run Exact apps. iPhone builds need a Mac (`bun exact.mjs share`).
+There is no Expo Go: Expo Go can't run Exact apps. iPhone builds need a Mac.
 
 ## TestFlight (iPhone)
+
+`scripts/build-ios.sh` and `scripts/build-android.sh` still use Exact 2's build commands, which Exact 3 replaced with its store release steps, so they don't run until they're ported.
 
 The iPhone app is `dev.offbyonelabs.coopinventory` in App Store Connect (team Off By One LLC). Its app record was created by hand (appstoreconnect.apple.com → New App), since API keys can't create one; a new bundle ID needs that before its first upload.
 
@@ -46,4 +48,4 @@ The app is in Play internal testing (1.0.0 (1)). With the Android SDK (platform 
 
 ## Local development
 
-Clone https://github.com/expo/exact beside this repo and run `bun scripts/exact.mjs setup` there once, then `bun exact.mjs --help` and `npm install` here (package.json takes `@exact/background` from that checkout, through `.exact/checkout`). See `AGENTS.md` for the commands: `bun server.ts` (the same API handler, on Turso or a scratch database), `bun exact.mjs web` (the app), `bun exact.mjs test web` (the app's tests) and `bun test tools/` (the API's own tests).
+Clone https://github.com/expo/exact beside this repo at the commit `scripts/build-web.sh` pins, and install its CLI there (`bun install --frozen-lockfile && cargo install --locked --path cli`). Then `npm install` here, and put `API_BASE_URL=http://127.0.0.1:8787` in `.env.local`. See `AGENTS.md` for the commands: `DB=<file> bun server.ts` (the API on a scratch database), `exact dev web` (the app), `exact test` (the app's tests, which answer its requests with fixtures) and `bun test tools/` (the API's own tests).

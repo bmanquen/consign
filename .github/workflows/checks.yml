@@ -11,13 +11,6 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
-      # package.json takes @exact/background from Exact by path (.exact/checkout), so Exact comes first:
-      # the commit scripts/build-web.sh builds from.
-      - name: Check out Exact
-        run: |
-          git clone -q https://github.com/expo/exact.git ../exact
-          git -C ../exact checkout -q "$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)"
-          mkdir -p .exact && ln -s "$PWD/../exact" .exact/checkout
       - run: npm ci
       - name: Typecheck
         run: npx tsc --noEmit && npx tsc --noEmit -p tools
@@ -28,11 +21,12 @@ jobs:
           bun-version: 1.4.2
       - name: API tests
         run: bun test tools/
-      # Builds the Exact app (a Contract or app.ts error fails here), then runs its tests on a scratch database.
+      # Installs Exact's CLI from the commit scripts/build-web.sh pins, then builds the app (a Contract error fails here).
       - name: Build the Exact app
         run: API_BASE_URL=http://127.0.0.1:8081/api scripts/build-web.sh
       # Reads app.config.json and builds the /api routes beside public/, so a broken Expo config fails here, not at deploy.
       - name: Expo export
         run: npx expo export --platform web
+      # Hostless: each test answers the app's requests with fixtures (app.test.contract).
       - name: Exact tests
-        run: bun exact.mjs test web
+        run: API_BASE_URL=http://127.0.0.1:8787 exact test

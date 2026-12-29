@@ -2,8 +2,18 @@
   "theme_color": "#f5f9fa",
   "background_color": "#ffffff",
   "icons": [
-    { "src": "assets/icon/icon-1024.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any maskable" },
-    { "src": "assets/icon/icon-monochrome-1024.png", "sizes": "1024x1024", "type": "image/png", "purpose": "monochrome" }
+    {
+      "src": "assets/icon/icon-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon/icon-monochrome-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "monochrome"
+    }
   ],
   "host": {
     "web": {},
@@ -22,10 +32,8 @@
       "ios": "0"
     }
   },
-  "$schema": ".exact/checkout/scripts/app.schema.json",
   "name": "Consign",
   "short_name": "Consign",
-  "version": "1.0.0",
   "id": "dev.offbyonelabs.coopinventory",
   "start_url": "/",
   "display": "standalone",
@@ -35,5 +43,9 @@
   },
   "env": [
     "API_BASE_URL"
-  ]
+  ],
+  "grants": [
+    "clipboard.write"
+  ],
+  "web_mounted_references": true
 }

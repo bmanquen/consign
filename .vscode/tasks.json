@@ -2,9 +2,9 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "contract: build this file",
+      "label": "contract: check this file",
       "type": "shell",
-      "command": "bun exact.mjs contract build \"${file}\"",
+      "command": "exact check web \"${file}\"",
       "problemMatcher": "$exact-contract",
       "presentation": {
         "reveal": "silent",
@@ -14,7 +14,7 @@
     {
       "label": "contract: format this file",
       "type": "shell",
-      "command": "bun exact.mjs contract fmt \"${file}\"",
+      "command": "exact fmt \"${file}\"",
       "problemMatcher": "$exact-contract",
       "presentation": {
         "reveal": "silent",
@@ -24,13 +24,13 @@
     {
       "label": "app: web dev loop",
       "type": "shell",
-      "command": "bun exact.mjs web",
+      "command": "exact dev web",
       "problemMatcher": "$exact-contract"
     },
     {
-      "label": "app: test on web",
+      "label": "app: test",
       "type": "shell",
-      "command": "bun exact.mjs test web",
+      "command": "exact test",
       "problemMatcher": [
         "$exact-contract",
         "$rustc"
@@ -41,18 +41,9 @@
       }
     },
     {
-      "label": "app: run on macOS",
-      "type": "shell",
-      "command": "bun exact.mjs mac --run",
-      "problemMatcher": [
-        "$exact-contract",
-        "$rustc"
-      ]
-    },
-    {
       "label": "app: run on an iOS simulator",
       "type": "shell",
-      "command": "bun exact.mjs ios --run",
+      "command": "exact dev ios",
       "problemMatcher": [
         "$exact-contract",
         "$rustc"

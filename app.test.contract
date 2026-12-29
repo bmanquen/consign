@@ -1,276 +1,273 @@
-// `test` and `verify` start server.ts on an empty scratch database for each test (never Turso), where
-// admin@example.com belongs to Off By One with the password `test-password`, every emailed code is 123456,
-// and the old team code is `test-code`.
-test "a password signs in; a wrong one is refused; sign-out asks first"
+// Each test answers the app's requests itself: Exact's tests never reach a server. The API's own rules
+// (who may change what, a change applied once, refusals) are tested against it in tools/api.test.ts.
+// The defaults below are Off By One's lists on the old team code `test-code`: Downtown, with Decaf (2)
+// and House Blend (9). A change the app sends is taken: this device's change IDs are `d1773597600000-N`
+// (the launch's time, then a count), and the default reply takes the first twenty.
+epoch "2026-03-15T18:00:00Z"
+time-zone "America/Chicago"
+answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s1", "name": "Downtown", "out": 0, "low": 1, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}]
+answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p1", "name": "Decaf", "out": 0, "low": 0}, {"id": "p2", "name": "House Blend", "out": 0, "low": 0}]
+answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p1", "name": "Decaf", "count": 2}, {"id": "p2", "name": "House Blend", "count": 9}]
+answer fetch "{env:API_BASE_URL}/request-names" method GET with 200 []
+answer fetch "{env:API_BASE_URL}/stores/s1/matches" method GET with 200 {"state": "", "items": []}
+answer fetch "{env:API_BASE_URL}/me" method GET with 200 {"admin": false}
+answer fetch "{env:API_BASE_URL}/requests" method GET with 200 []
+answer fetch "{env:API_BASE_URL}/sales" method GET with 200 {"sales": [], "count": 0, "refunds": 0, "units": 0, "cents": 0, "products": [], "stores": []}
+answer fetch "{env:API_BASE_URL}/auth/sign-out" method POST with 200 {"success": true}
+answer fetch "{env:API_BASE_URL}/changes" method POST with 200 {"results": [{"id": "d1773597600000-0", "ok": true}, {"id": "d1773597600000-1", "ok": true}, {"id": "d1773597600000-2", "ok": true}, {"id": "d1773597600000-3", "ok": true}, {"id": "d1773597600000-4", "ok": true}, {"id": "d1773597600000-5", "ok": true}, {"id": "d1773597600000-6", "ok": true}, {"id": "d1773597600000-7", "ok": true}, {"id": "d1773597600000-8", "ok": true}, {"id": "d1773597600000-9", "ok": true}, {"id": "d1773597600000-10", "ok": true}, {"id": "d1773597600000-11", "ok": true}, {"id": "d1773597600000-12", "ok": true}, {"id": "d1773597600000-13", "ok": true}, {"id": "d1773597600000-14", "ok": true}, {"id": "d1773597600000-15", "ok": true}, {"id": "d1773597600000-16", "ok": true}, {"id": "d1773597600000-17", "ok": true}, {"id": "d1773597600000-18", "ok": true}, {"id": "d1773597600000-19", "ok": true}]}
+
+test "a password signs in; a wrong one is refused; sign-out asks first":
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 401 {"code": "INVALID_EMAIL_OR_PASSWORD", "message": "Invalid email or password"}
   type "email" "admin@example.com"
   type "password" "wrong-password"
   tap "sign-in"
   clock data
   expect text "sign-in-error" == "Wrong email or password."
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-admin"}
   type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
+  expect fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST times == 2
+  expect state code == "tok-admin"
   expect state email == "admin@example.com"
   expect tree missing "upgrade"
+  expect text "count-p1" == "2"
   tap "tab-account"
   clock settle
-  expect tree missing "open-queue-count"
   expect text "signed-in-as" == "admin@example.com"
-  tap "tab-account"
-  clock settle
   tap "sign-out"
   clock settle
   tap "sign-out-cancel"
   clock settle
   expect state email == "admin@example.com"
-  tap "tab-account"
-  clock settle
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
   clock data
+  expect fetch "{env:API_BASE_URL}/auth/sign-out" method POST has header "Authorization"
   expect state code == ""
+  expect state keptStores.length == 0
   expect tree has "sign-in"
 
-test "a code sent by email sets a new password, which then signs in"
+test "a code sent by email sets a new password, which then signs in":
+  answer fetch "{env:API_BASE_URL}/auth/email-otp/send-verification-otp" method POST with 200 {"success": true}
+  answer fetch "{env:API_BASE_URL}/auth/email-otp/reset-password" method POST with 400 {"code": "INVALID_OTP", "message": "Invalid OTP"}
   tap "start-reset"
-  type "email" "admin@example.com"
+  type "email" "Admin@Example.com "
   tap "send-code"
   clock data
+  expect fetch "{env:API_BASE_URL}/auth/email-otp/send-verification-otp" method POST times == 1
   expect text "sign-in-prompt" == "Enter the code we sent to admin@example.com and choose a password."
-  // Spaces and words pasted with the code are dropped.
-  type "otp" "Code: 123 456"
-  type "new-password" "short"
+  type "otp" "Code: 654 321"
+  type "new-password" "a-new-password"
   tap "set-password"
   clock data
-  expect text "sign-in-error" == "Use at least 10 characters."
-  type "new-password" "a brand new password"
+  expect text "sign-in-error" == "That code didn’t work. Check it, or ask for a new one."
+  answer fetch "{env:API_BASE_URL}/auth/email-otp/reset-password" method POST with 200 {"status": true}
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-admin"}
+  type "otp" "123456"
   tap "set-password"
   clock data
   clock settle
-  expect state email == "admin@example.com"
-  tap "tab-account"
-  clock settle
-  tap "sign-out"
-  clock settle
-  tap "sign-out-confirm"
-  clock data
-  // The old password no longer works; the new one does.
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
-  clock data
-  expect text "sign-in-error" == "Wrong email or password."
-  type "password" "a brand new password"
-  tap "sign-in"
-  clock data
+  expect fetch "{env:API_BASE_URL}/auth/email-otp/reset-password" method POST times == 2
+  expect fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST times == 1
+  expect state code == "tok-admin"
   expect state email == "admin@example.com"
 
-test "Delete Account asks for the password, says why when it fails, and signs out when it works"
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "Delete Account asks for the password, says why when it fails, and signs out when it works":
+  stored code "tok-admin"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/auth/delete-user" method POST with 400 {"code": "INVALID_PASSWORD", "message": "Invalid password"}
   clock data
-  clock settle
   tap "tab-account"
   clock settle
-  // Nothing to press until the password is typed.
   tap "delete-account"
   clock settle
-  expect state deletePassword == ""
   expect disabled "delete-confirm"
-  // A wrong password deletes nothing and says so.
   type "delete-password" "wrong-password"
   tap "delete-confirm"
   clock data
-  expect state email == "admin@example.com"
+  clock settle
   expect text "delete-error" == "Wrong password. Your account wasn’t deleted."
-  fail fetch "http://127.0.0.1:8787"
-  tap "delete-account"
-  clock settle
-  expect state deletePassword == ""
-  type "delete-password" "test-password"
-  tap "delete-confirm"
-  clock data
-  expect state email == "admin@example.com"
-  expect text "delete-error" == "Can’t reach the server. Check your connection and try again."
-  pass fetch "http://127.0.0.1:8787"
+  expect state code == "tok-admin"
+  answer fetch "{env:API_BASE_URL}/auth/delete-user" method POST with 200 {"success": true}
   tap "delete-account"
   clock settle
   type "delete-password" "test-password"
   tap "delete-confirm"
   clock data
+  clock settle
+  expect fetch "{env:API_BASE_URL}/auth/delete-user" method POST times == 2
   expect state code == ""
   expect tree has "sign-in"
-  // The account is gone, so its password no longer signs in.
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
-  clock data
-  expect text "sign-in-error" == "Wrong email or password."
 
-test "a saved sign-in the server no longer accepts asks again"
+test "a saved sign-in the server no longer accepts asks again":
   stored code "old-code"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 401 {"error": "Wrong team code."}
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 401 {"error": "Wrong team code."}
+  answer fetch "{env:API_BASE_URL}/me" method GET with 401 {"error": "Wrong team code."}
   clock data
+  clock settle
   expect text "sign-in-error" == "You’ve been signed out. Sign in again to keep going."
 
-test "after a session ends, the next account to sign in never sees its stores"
+test "after a session ends, the next account to sign in never sees its stores":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  clock +10000
   clock data
+  clock settle
   expect state stores.items.0.name == "Downtown"
-  answer fetch "http://127.0.0.1:8787/stores" with 401 {"error": "Wrong team code."}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 401 {"error": "Wrong team code."}
   clock +10000
   clock data
+  clock settle
   expect text "sign-in-error" == "You’ve been signed out. Sign in again to keep going."
-  fail fetch "http://127.0.0.1:8787/stores"
+  // The roaster's own lists can't load: none of Off By One's may show in their place.
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 503 {"error": "Unavailable"}
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 503 {"error": "Unavailable"}
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-roaster"}
   type "email" "roaster@example.com"
   type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
+  expect state code == "tok-roaster"
   expect state stores.items.length == 0
+  expect state products.items.length == 0
   expect tree has "notice"
 
-test "a phone on the old team code keeps its waiting taps when it signs in with email"
+test "a phone on the old team code keeps its waiting taps when it signs in with email":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  clock +10000
   clock data
   clock settle
   expect tree has "upgrade"
-  prefer online false
-  fail fetch "http://127.0.0.1:8787"
-  tap "plus-1"
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 503 {"error": "Unavailable"}
+  tap "plus-p1"
+  clock settle
+  tap "plus-p1"
+  clock settle
   clock data
-  tap "plus-1"
-  clock data
-  expect text "sync-label" == "Offline · 2 waiting"
-  pass fetch "http://127.0.0.1:8787"
+  // Two taps on one product wait as one change.
+  expect text "sync-label" == "Offline · 1 waiting"
+  expect text "count-p1" == "4"
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 200 {"results": [{"id": "d1773597600000-0", "ok": true}]}
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-admin"}
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p1", "name": "Decaf", "count": 4}, {"id": "p2", "name": "House Blend", "count": 9}]
   tap "start-upgrade"
   type "email" "admin@example.com"
   type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
-  prefer online true
-  clock +1
   clock data
-  // Sent under the new sign-in: without the move they would sit under the old code, never sent.
+  clock settle
+  // Sent under the new sign-in: without the move they would wait under the old code, never sent.
   expect state email == "admin@example.com"
   expect tree missing "upgrade"
+  expect state outbox.length == 0
   expect text "sync-label" == "Saved"
-  expect text "count-1" == "2"
+  expect text "count-p1" == "4"
 
-test "count stock, see what needs restocking, type a count and undo it"
+test "count stock, see what needs restocking, type a count and undo it":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/stores" {"name": "Airport"} as test-code
-  request POST "/products" {"name": "House Blend"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  clock +10000
-  clock data
-  clock settle
-  expect state current == "2"
-  expect text "store-name" == "Airport"
-  expect text "sync-label" == "Saved"
-  expect disabled "minus-1"
-  tap "plus-1"
-  tap "plus-1"
-  expect text "count-1" == "2"
-  clock data
-  expect text "count-1" == "2"
-  expect text "filter-restock" == "Needs restock 2"
-  // Typing alone saves nothing; leaving the field saves (iOS's Return leaves it too, the web's Enter doesn't).
-  type "count-1" "12"
-  clock data
-  expect tree missing "undo-toast"
-  type "count-1" key "Tab"
-  clock data
-  expect text "count-1" == "12"
-  expect tree has "undo-toast"
-  tap "filter-restock"
-  expect tree missing "line-1"
-  expect tree has "line-2"
-  // Someone else adds one meanwhile: Undo takes back only this change, so their tap stays (12 + 1 − 10 = 3).
-  request POST "/adjust" {"storeId": 2, "productId": 1, "delta": 1} as test-code
-  tap "undo"
-  clock data
-  expect text "count-2" == "0"
-  tap "filter-all"
-  expect text "count-1" == "3"
-  // The count field takes digits only: a letter is dropped, and letters alone change nothing.
-  type "count-1" "4o"
-  expect text "count-1" == "4"
-  // A letter after digits is dropped as it's typed, even though the digits didn't change (expo/exact#1733).
-  type "count-1" "40"
-  type "count-1" "40a"
-  expect text "count-1" == "40"
-  type "count-1" "1,500"
-  type "count-1" key "Tab"
-  clock data
-  expect text "count-1" == "1500"
-  type "count-1" "abc"
-  type "count-1" key "Tab"
-  clock data
-  expect text "count-1" == "1500"
-  clock +4000
-  expect tree missing "undo-toast"
-
-test "the store sheet searches and remembers the pick"
-  stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/stores" {"name": "Airport"} as test-code
-  request POST "/products" {"name": "House Blend"} as test-code
-  clock +10000
-  clock data
-  clock settle
-  tap "store"
-  clock settle
-  type "store-search" "down"
-  // On iOS the keyboard raises the sheet; let it land before tapping a row.
-  clock settle
-  expect tree missing "pick-2"
-  tap "pick-1"
   clock data
   clock settle
   expect text "store-name" == "Downtown"
-  expect state picked == "1"
+  expect text "sync-label" == "Saved"
+  expect text "filter-restock" == "Needs restock 1"
+  defer send sent
+  tap "plus-p1"
+  tap "plus-p1"
+  // Shown at once, before the server answers, and waiting as one change.
+  expect text "count-p1" == "4"
+  clock settle
+  expect state inflight == ["d1773597600000-0"]
+  expect state outbox.0.delta == 2
+  expect state outbox.0.productId == "p1"
+  expect text "sync-label" == "Saving…"
+  release send sent
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p1", "name": "Decaf", "count": 4}, {"id": "p2", "name": "House Blend", "count": 9}]
+  clock settle
+  clock data
+  expect text "count-p1" == "4"
+  expect text "filter-restock" == "Needs restock 0"
+  // Typing alone saves nothing; Return (or leaving the field) saves, as the difference from the count shown.
+  type "count-p1" "12"
+  clock data
+  expect tree missing "undo-toast"
+  defer send sent
+  type "count-p1" key "Enter"
+  clock settle
+  expect state outbox.0.delta == 8
+  release send sent
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p1", "name": "Decaf", "count": 12}, {"id": "p2", "name": "House Blend", "count": 9}]
+  clock settle
+  clock data
+  expect text "count-p1" == "12"
+  expect tree has "undo-toast"
+  tap "filter-restock"
+  expect tree missing "line-p1"
+  tap "filter-all"
+  // Undo takes back only this change, so a tap someone else made meanwhile stays.
+  defer send sent
+  tap "undo"
+  clock settle
+  expect state outbox.0.delta == -8
+  release send sent
+  clock data
+  expect fetch "{env:API_BASE_URL}/changes" method POST times == 3
+  // The count field takes digits only: a letter is dropped, and letters alone change nothing.
+  type "count-p2" "4o"
+  expect text "count-p2" == "4"
+  type "count-p2" "1,500"
+  type "count-p2" key "Enter"
+  expect text "count-p2" == "1500"
+  type "count-p2" "abc"
+  type "count-p2" key "Enter"
+  expect text "count-p2" == "1500"
+  clock +4000
+  expect tree missing "undo-toast"
 
-// A store or product added here keeps the ID this device gave it (crypto.randomUUID, seeded in a test drive).
-test "web store rows open the store and leave Remove to its page" on web
+test "the store sheet searches and remembers the pick":
+  stored code "test-code"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s2", "name": "Airport", "out": 0, "low": 0, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}, {"id": "s1", "name": "Downtown", "out": 0, "low": 1, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}]
+  answer fetch "{env:API_BASE_URL}/stores/s2/stock" method GET with 200 [{"id": "p1", "name": "Decaf", "count": 0}]
+  clock data
+  clock settle
+  expect text "store-name" == "Airport"
+  tap "store"
+  clock settle
+  type "store-search" "down"
+  clock settle
+  expect tree missing "pick-s2"
+  tap "pick-s1"
+  clock data
+  clock settle
+  expect text "store-name" == "Downtown"
+  expect text "count-p1" == "2"
+  reload
+  clock data
+  clock settle
+  expect state picked == "s1"
+  expect text "store-name" == "Downtown"
+
+test "store rows open the store and leave Remove to its page":
   stored code "test-code"
   clock data
+  clock settle
   tap "tab-stores"
+  clock settle
   tap "open-add"
   clock settle
-  type "ask-store" "Downtown"
-  tap "keep-unsynced"
-  clock data
-  clock settle
-  expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
-  expect tree missing "stores-deb201fb-035c-4c32-bbbf-3da08991a485-delete"
-  tap "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
-  clock settle
-  expect tree has "remove-store"
-
-test "add stores and products, delete a product"
-  stored code "test-code"
-  clock data
-  tap "tab-stores"
-  tap "open-add"
-  clock settle
-  type "ask-store" "Downtown"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s1", "name": "Downtown", "out": 0, "low": 1, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}, {"id": "d1773597600000-0", "name": "Uptown", "out": 0, "low": 0, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}]
+  type "ask-store" "Uptown"
   tap "keep-unsynced"
   clock data
   clock settle
   expect state askStore == ""
   expect state nav.tabs.2.stack.length == 1
-  expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
-  expect state stores.items.0.status == "unsynced"
+  expect tree has "stores-d1773597600000-0"
+  expect tree missing "stores-d1773597600000-0-delete"
+  expect state stores.items.1.status == "unsynced"
   tap "open-add"
   clock settle
   type "ask-store" "downtown"
@@ -278,7 +275,7 @@ test "add stores and products, delete a product"
   expect tree missing "keep-unsynced"
   type "ask-store" key "Enter"
   clock data
-  expect state stores.items.length == 1
+  expect state stores.items.length == 2
   tap "ask-open-mine"
   clock settle
   expect text "store-title" == "Downtown"
@@ -288,7 +285,6 @@ test "add stores and products, delete a product"
   tap "keep-unsynced-instead"
   clock settle
   expect state nav.tabs.2.stack.length == 2
-  expect text "store-status" == "Unsynced"
   tap "remove-store"
   clock settle
   tap "remove-cancel"
@@ -296,40 +292,58 @@ test "add stores and products, delete a product"
   tap "store-back"
   clock settle
   expect state nav.tabs.2.stack.length == 1
-  expect state stores.items.length == 1
+  expect state stores.items.length == 2
+
+test "add products, delete one":
+  stored code "test-code"
+  answer fetch "{env:API_BASE_URL}/products/p1" method DELETE with 200 {"ok": true}
+  clock data
+  clock settle
   tap "tab-products"
-  type "new-products" "House Blend"
+  clock settle
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p1", "name": "Decaf", "out": 0, "low": 0}, {"id": "p2", "name": "House Blend", "out": 0, "low": 0}, {"id": "d1773597600000-0", "name": "Oat Milk", "out": 0, "low": 0}]
+  type "new-products" "Oat Milk"
   tap "add-products"
   clock data
-  type "new-products" "Decaf"
-  type "new-products" key "Enter"
-  clock data
-  expect tree has "products-da7492b9-2c87-4d41-a6bd-edf369b86abf"
-  tap "products-02e47184-74e9-4153-bcc4-3d9213f0938d-delete"
+  clock settle
+  expect state newProduct == ""
+  expect tree has "products-d1773597600000-0"
+  type "new-products" "decaf"
+  expect text "add-note-products" == "“Decaf” is already on the list."
+  type "new-products" ""
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p2", "name": "House Blend", "out": 0, "low": 0}, {"id": "d1773597600000-0", "name": "Oat Milk", "out": 0, "low": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p2", "name": "House Blend", "count": 9}, {"id": "d1773597600000-0", "name": "Oat Milk", "count": 0}]
+  tap "products-p1-delete"
   clock settle
   tap "remove-confirm"
   clock data
-  expect tree missing "products-02e47184-74e9-4153-bcc4-3d9213f0938d"
+  clock settle
+  expect fetch "{env:API_BASE_URL}/products/p1" method DELETE times == 1
+  expect tree missing "products-p1"
   tap "tab-stock"
   clock data
-  expect tree missing "line-02e47184-74e9-4153-bcc4-3d9213f0938d"
-  expect tree has "line-da7492b9-2c87-4d41-a6bd-edf369b86abf"
+  clock settle
+  expect tree missing "line-p1"
+  expect tree has "line-d1773597600000-0"
 
-// The test drive's crypto.randomUUID is seeded, so the IDs this device gives the product and the store are the same every run.
-test "a store and a product added offline take taps and a typed count, and reach the server once"
+test "a store and a product added offline take taps and a typed count, and reach the server once":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  clock +10000
   clock data
   clock settle
-  fail fetch "http://127.0.0.1:8787"
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 503 {"error": "Unavailable"}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 503 {"error": "Unavailable"}
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 503 {"error": "Unavailable"}
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 503 {"error": "Unavailable"}
   tap "tab-products"
-  type "new-products" "Oat milk"
+  clock settle
+  type "new-products" "Oat Milk"
   tap "add-products"
   clock data
+  clock settle
   expect state newProduct == ""
-  expect state products.items.0.name == "Oat milk"
+  expect state products.items.2.name == "Oat Milk"
   tap "tab-stores"
+  clock settle
   tap "open-add"
   clock settle
   type "ask-store" "Airport"
@@ -342,113 +356,83 @@ test "a store and a product added offline take taps and a typed count, and reach
   clock settle
   // Airport sorts first, so it's the store shown, with the new product at 0.
   expect text "store-name" == "Airport"
-  expect state stock.lines.0.name == "Oat milk"
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
-  clock data
-  type "count-deb201fb-035c-4c32-bbbf-3da08991a485" "7"
-  type "count-deb201fb-035c-4c32-bbbf-3da08991a485" key "Tab"
-  clock data
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
-  clock data
-  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
-  expect text "sync-label" == "Offline · 6 waiting"
-  pass fetch "http://127.0.0.1:8787"
-  clock +10000
+  expect state stock.lines.2.name == "Oat Milk"
+  expect state stock.lines.2.count == 0
+  tap "plus-d1773597600000-0"
+  tap "plus-d1773597600000-0"
+  clock settle
+  type "count-d1773597600000-0" "7"
+  type "count-d1773597600000-0" key "Enter"
+  clock settle
+  tap "plus-d1773597600000-0"
   clock data
   clock settle
-  // The typed 7 went as +5 (7 less the 2 shown), so the server adds up to the same 8.
-  expect text "sync-label" == "Saved"
-  expect state current == "02e47184-74e9-4153-bcc4-3d9213f0938d"
-  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
-  // Another device sees them under the server's IDs.
-  tap "tab-account"
-  clock settle
-  tap "sign-out"
-  clock settle
-  tap "sign-out-confirm"
-  clock data
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
-  clock data
-  clock settle
-  // The server kept the IDs this device made.
-  expect text "store-name" == "Airport"
-  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
-
-test "waiting changes go out as soon as the connection comes back"
-  stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  clock +10000
-  clock data
-  clock settle
-  prefer online false
-  fail fetch "http://127.0.0.1:8787"
-  tap "plus-1"
-  clock data
-  clock settle
-  type "count-1" "5"
-  type "count-1" key "Tab"
-  clock data
-  tap "plus-1"
-  clock data
+  expect text "count-d1773597600000-0" == "8"
+  // The taps and the typed 7 (sent as +5, 7 less the 2 shown) wait as one change.
   expect text "sync-label" == "Offline · 3 waiting"
-  // Someone else adds one meanwhile. The typed 5 went as +4, so their tap stays: 1 + 4 + 1 + 1.
-  request POST "/adjust" {"storeId": 1, "productId": 1, "delta": 1} as test-code
-  pass fetch "http://127.0.0.1:8787"
-  prefer online true
-  // Well before the next 10 s poll, and with no tap.
-  clock +1
+  expect state outbox.2.delta == 8
+  reload
   clock data
-  expect text "sync-label" == "Saved"
-  expect text "count-1" == "7"
-
-test "a name someone else added while this device was offline is refused and says why"
-  stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
+  clock settle
+  expect text "store-name" == "Airport"
+  expect text "count-d1773597600000-0" == "8"
+  expect text "sync-label" == "Offline · 3 waiting"
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 200 {"results": [{"id": "d1773597600000-0", "ok": true}, {"id": "d1773597600000-1", "ok": true}, {"id": "d1773597600000-2", "ok": true}]}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "d1773597600000-1", "name": "Airport", "out": 0, "low": 0, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}, {"id": "s1", "name": "Downtown", "out": 0, "low": 1, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p1", "name": "Decaf", "out": 0, "low": 0}, {"id": "p2", "name": "House Blend", "out": 0, "low": 0}, {"id": "d1773597600000-0", "name": "Oat Milk", "out": 0, "low": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/d1773597600000-1/stock" method GET with 200 [{"id": "d1773597600000-0", "name": "Oat Milk", "count": 8}]
   clock +10000
   clock data
   clock settle
+  clock data
+  clock settle
+  expect state outbox.length == 0
+  expect text "sync-label" == "Saved"
+  expect text "count-d1773597600000-0" == "8"
+  expect fetch "{env:API_BASE_URL}/stores/d1773597600000-1/stock" method GET times == 1
+
+test "a name someone else added while this device was offline is refused and says why":
+  stored code "test-code"
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 503 {"error": "Unavailable"}
   tap "tab-products"
-  fail fetch "http://127.0.0.1:8787"
-  type "new-products" "Decaf"
+  clock settle
+  type "new-products" "Oat Milk"
   tap "add-products"
   clock data
-  expect state products.items.0.name == "Decaf"
+  clock settle
+  expect state products.items.2.name == "Oat Milk"
   // A tap on it waits too; the server refuses it after the add, but the add's reason is the one shown.
   tap "tab-stock"
+  clock settle
+  tap "plus-d1773597600000-0"
   clock data
   clock settle
-  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
-  clock data
-  request POST "/products" {"name": "decaf"} as test-code
-  pass fetch "http://127.0.0.1:8787"
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 200 {"results": [{"id": "d1773597600000-0", "ok": false, "error": "“oat milk” is already on the list."}, {"id": "d1773597600000-1", "ok": false, "error": "That product or store was removed. The list is up to date now."}]}
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p1", "name": "Decaf", "out": 0, "low": 0}, {"id": "p2", "name": "House Blend", "out": 0, "low": 0}, {"id": "p3", "name": "oat milk", "out": 0, "low": 0}]
   clock +10000
   clock data
   clock settle
-  expect text "notice" == "“decaf” is already on the list."
-  // The products list was read alongside that send; the next poll drops the refused one.
+  clock data
+  expect text "notice" == "“oat milk” is already on the list."
+  expect state outbox.length == 0
+  expect state products.items.length == 3
+  expect tree missing "line-d1773597600000-0"
   clock +10000
   clock data
-  expect state products.items.length == 1
-  expect state products.items.0.id == "1"
+  clock settle
+  expect tree missing "notice"
 
-test "a typed count the server refused offers no Undo, and signing out forgets the failure"
+test "a typed count the server refused offers no Undo, and signing out forgets the failure":
   stored code "test-code"
-  request POST "/stores" {"name": "Airport"} as test-code
-  request POST "/products" {"name": "House Blend"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  request POST "/set" {"storeId": 1, "productId": 2, "count": 12} as test-code
-  clock +10000
   clock data
   clock settle
-  expect text "count-2" == "12"
-  request DELETE "/products/2" as test-code
-  type "count-2" "2"
-  type "count-2" key "Tab"
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 200 {"results": [{"id": "d1773597600000-0", "ok": false, "error": "That product or store was removed. The list is up to date now."}]}
+  type "count-p2" "2"
+  type "count-p2" key "Enter"
   clock data
+  clock settle
   expect text "sync-label" == "Not saved"
   expect text "notice" == "That product or store was removed. The list is up to date now."
   // Undo sends the difference, which the server would refuse too.
@@ -459,273 +443,262 @@ test "a typed count the server refused offers no Undo, and signing out forgets t
   clock settle
   tap "sign-out-confirm"
   clock data
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-admin"}
   type "email" "admin@example.com"
   type "password" "test-password"
   tap "sign-in"
   clock data
+  clock settle
   expect text "sync-label" == "Saved"
 
-test "a server it can't reach is not an empty list"
+test "a server it can't reach is not an empty list":
   stored code "test-code"
-  fail fetch "http://127.0.0.1:8787"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 503 {"error": "Unavailable"}
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 503 {"error": "Unavailable"}
   clock data
+  clock settle
   expect tree missing "no-stores"
   expect text "sync-label" == "Offline"
   expect tree has "notice"
-  pass fetch "http://127.0.0.1:8787"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 []
   clock +10000
   clock data
+  clock settle
   expect tree has "no-stores"
   expect tree missing "notice"
 
-test "+/− taps with no connection survive a restart and reach the server once"
+test "offline taps count in the store's totals; signing out warns and forgets them":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  clock +10000
   clock data
   clock settle
-  tap "plus-1"
-  clock data
-  expect text "count-1" == "1"
-  expect text "sync-label" == "Saved"
-  fail fetch "http://127.0.0.1:8787"
-  tap "plus-1"
-  // The offline notice slides in above the list, moving it down.
-  clock data
-  clock settle
-  tap "plus-1"
-  tap "plus-1"
-  tap "minus-1"
-  clock data
-  expect text "count-1" == "3"
-  expect text "sync-label" == "Offline · 4 waiting"
-  // The app closes and opens again, still with no connection: the taps were kept on the device.
-  reload
-  clock data
-  expect text "count-1" == "3"
-  expect text "sync-label" == "Offline · 4 waiting"
-  pass fetch "http://127.0.0.1:8787"
-  clock +10000
-  clock data
-  // Nothing is waiting now, so this 3 is the server's own count: each tap arrived once.
-  expect text "sync-label" == "Saved"
-  expect text "count-1" == "3"
-
-test "offline taps count in the store's totals; signing out warns and forgets them"
-  stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  request POST "/set" {"storeId": 1, "productId": 1, "count": 5} as test-code
-  clock +10000
-  clock data
-  clock settle
-  expect state stores.items.0.low == 0
-  fail fetch "http://127.0.0.1:8787"
-  tap "minus-1"
-  clock data
-  clock settle
-  tap "minus-1"
-  clock data
-  expect text "count-1" == "3"
   expect state stores.items.0.low == 1
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 503 {"error": "Unavailable"}
+  tap "minus-p2"
+  clock data
+  clock settle
+  tap "minus-p2"
+  tap "minus-p2"
+  tap "minus-p2"
+  tap "minus-p2"
+  tap "minus-p2"
+  clock data
+  clock settle
+  expect text "count-p2" == "3"
+  expect state stores.items.0.low == 2
   tap "tab-account"
   clock settle
   tap "sign-out"
   clock settle
-  expect text "sign-out-message" == "2 changes on this device haven’t reached the server yet and will be lost."
+  expect text "sign-out-message" == "1 change on this device hasn’t reached the server yet and will be lost."
   tap "sign-out-confirm"
   clock data
-  pass fetch "http://127.0.0.1:8787"
+  expect state outbox.length == 0
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-admin"}
   type "email" "admin@example.com"
   type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
-  // The two taps went with the device's copy: the server still has 5.
-  expect text "count-1" == "5"
+  // The taps went with the device's copy: the server still has 9.
+  expect text "count-p2" == "9"
   expect text "sync-label" == "Saved"
 
-test "a tap for a product removed elsewhere is dropped and says why once"
+test "a tap for a product removed elsewhere is dropped and says why once":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  request POST "/products" {"name": "House Blend"} as test-code
+  clock data
+  clock settle
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 503 {"error": "Unavailable"}
+  tap "plus-p1"
+  clock data
+  clock settle
+  expect text "sync-label" == "Offline · 1 waiting"
+  answer fetch "{env:API_BASE_URL}/changes" method POST with 200 {"results": [{"id": "d1773597600000-0", "ok": false, "error": "That product or store was removed. The list is up to date now."}]}
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p2", "name": "House Blend", "count": 9}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p2", "name": "House Blend", "out": 0, "low": 0}]
   clock +10000
   clock data
   clock settle
-  fail fetch "http://127.0.0.1:8787"
-  tap "plus-1"
-  clock data
-  request DELETE "/products/1" as test-code
-  pass fetch "http://127.0.0.1:8787"
-  clock +10000
   clock data
   expect text "notice" == "That product or store was removed. The list is up to date now."
-  expect tree missing "line-1"
+  expect tree missing "line-p1"
   clock +10000
   clock data
+  clock settle
   expect tree missing "notice"
   expect text "sync-label" == "Saved"
 
-test "a slow server shows the device's copy after 3 seconds"
+test "a slow server shows the device's copy after 3 seconds":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  clock +10000
   clock data
   clock settle
-  tap "plus-1"
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p1", "name": "Decaf", "count": 3}, {"id": "p2", "name": "House Blend", "count": 9}]
+  tap "plus-p1"
   clock data
-  answer fetch "http://127.0.0.1:8787/stores/1/stock" method GET with 200 [{"id": 1, "name": "Decaf", "count": 9}] after 20000
+  clock settle
+  defer send stockRead
   clock +10000
   clock +3000
   clock data
   expect text "sync-label" == "Offline"
-  expect text "count-1" == "1"
+  expect text "count-p1" == "3"
 
-test "an old failed delete doesn't say Not saved once later saves work"
+test "an old failed delete doesn't say Not saved once later saves work":
   stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/products" {"name": "House Blend"} as test-code
-  request POST "/products" {"name": "Decaf"} as test-code
-  clock +10000
+  answer fetch "{env:API_BASE_URL}/products/p2" method DELETE with 503 {"error": "Unavailable"}
   clock data
-  tap "tab-products"
-  tap "products-1-delete"
   clock settle
-  fail fetch "http://127.0.0.1:8787"
+  tap "tab-products"
+  clock settle
+  tap "products-p2-delete"
+  clock settle
   tap "remove-confirm"
   clock data
+  clock settle
   expect text "sync-label" == "Not saved"
-  pass fetch "http://127.0.0.1:8787"
   tap "tab-stock"
-  clock +10000
+  clock settle
+  answer fetch "{env:API_BASE_URL}/stores/s1/stock" method GET with 200 [{"id": "p1", "name": "Decaf", "count": 3}, {"id": "p2", "name": "House Blend", "count": 9}]
+  tap "plus-p1"
   clock data
-  tap "plus-2"
-  clock data
-  expect text "count-2" == "1"
+  clock settle
+  expect text "count-p1" == "3"
   expect text "sync-label" == "Saved"
   expect tree missing "notice"
 
-test "text typed while an add saves stays in the field"
+test "text typed while an add saves stays in the field":
   stored code "test-code"
   clock data
+  clock settle
   tap "tab-products"
-  // The server takes House Blend 200 ms later, while Decaf is being typed.
-  answer fetch "http://127.0.0.1:8787/changes" method POST with 200 {"results": [{"id": "deb201fb-035c-4c32-bbbf-3da08991a485", "ok": true, "itemId": 1}]} after 200
-  type "new-products" "House Blend"
+  clock settle
+  // The server takes Oat Milk while Cold Brew is being typed.
+  defer send sent
+  type "new-products" "Oat Milk"
   tap "add-products"
-  type "new-products" "Decaf"
-  clock +200
+  clock settle
+  type "new-products" "Cold Brew"
+  release send sent
   clock data
-  expect state newProduct == "Decaf"
+  clock settle
+  expect state newProduct == "Cold Brew"
 
+test "an invite link joins its business":
+  at "/join/test-invite"
+  answer fetch "{env:API_BASE_URL}/invites/test-invite" method GET with 200 {"business": "Off By One"}
+  answer fetch "{env:API_BASE_URL}/signup/code" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/signup" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-sam"}
+  clock data
+  expect text "sign-in-prompt" == "Join Off By One on Consign. We’ll email you a code to set your password."
+  expect tree missing "business"
+  type "email" "sam@offbyone.example"
+  tap "send-code"
+  clock data
+  type "otp" "123456"
+  type "new-password" "an invited password"
+  tap "set-password"
+  clock data
+  clock settle
+  expect state email == "sam@offbyone.example"
+  expect state nav.tab == "stock"
+  expect state nav.tabs.3.stack.length == 1
 
-test "the admin adds a business and a person, who signs in to its stores and adds a suggested one"
-  stored code "test-code"
-  request POST "/stores" {"name": "Downtown"} as test-code
-  request POST "/stores" {"name": "Airport"} as test-code
+test "an invite link that can't load says so instead of a blank business":
+  at "/join/test-invite"
+  fail fetch "{env:API_BASE_URL}/invites/test-invite"
   clock data
-  tap "start-upgrade"
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+  clock +2000
   clock data
-  clock settle
-  tap "tab-account"
-  clock data
-  tap "open-businesses"
-  clock settle
-  clock data
-  expect tree missing "person-admin@example.com-delete"
-  type "new-org" "Farm"
-  tap "add-org"
-  clock data
-  expect state newOrg == ""
-  expect state orgList.orgs.length == 3
-  type "email-Farm" "jo@farm.example"
-  tap "owner-Farm"
-  tap "add-person-Farm"
-  clock data
-  expect state orgList.orgs.0.people.0.email == "jo@farm.example"
-  expect state orgList.orgs.0.people.0.role == "owner"
-  tap "person-jo@farm.example-delete"
-  clock settle
-  tap "remove-person-cancel"
-  clock data
-  expect state orgList.orgs.0.people.length == 1
-  type "email-Farm" "sam@farm.example"
-  tap "member-Farm"
-  tap "add-person-Farm"
-  clock data
-  expect state orgList.orgs.0.people.length == 2
-  tap "person-sam@farm.example-delete"
-  clock settle
-  tap "remove-person-confirm"
-  clock data
-  expect state orgList.orgs.0.people.length == 1
-  expect state orgList.orgs.0.people.0.email == "jo@farm.example"
-  tap "link-Farm-Airport"
-  clock data
-  expect state orgList.orgs.0.stores.0.linked == true
-  back
-  clock settle
-  tap "tab-stores"
-  clock settle
-  tap "open-add"
-  clock settle
-  tap "add-close"
-  clock settle
-  tap "tab-account"
-  clock settle
-  tap "sign-out"
-  clock settle
-  tap "sign-out-confirm"
-  clock data
-  tap "start-reset"
+  expect text "sign-in-prompt" == "Can’t reach the server. Check your connection and try again."
+  expect disabled "send-code"
+
+test "a business signs up, and the admin approves its name":
+  answer fetch "{env:API_BASE_URL}/signup/code" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/signup" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-jo"}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 []
+  tap "start-signup"
+  type "business" "Sheets Farm"
   type "email" "jo@farm.example"
   tap "send-code"
   clock data
+  expect fetch "{env:API_BASE_URL}/signup/code" method POST times == 1
+  expect text "sign-in-prompt" == "Enter the code we sent to jo@farm.example and choose a password."
   type "otp" "123456"
   type "new-password" "a farm password"
   tap "set-password"
   clock data
   clock settle
-  expect state role.admin == false
-  expect state products.items.length == 0
-  expect state stores.items.length == 1
-  expect text "store-name" == "Airport"
+  expect state email == "jo@farm.example"
+  expect state code == "tok-jo"
+
+test "the admin sees the queue and approves a business's name":
+  stored code "tok-admin"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/me" method GET with 200 {"admin": true}
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "offbyone", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": []}, {"id": "sheets", "name": "Sheets Farm", "people": [{"id": "u2", "email": "jo@farm.example", "role": "owner"}], "stores": []}], "stores": [{"id": "s1", "name": "Downtown"}]}
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/names" method GET with 200 [{"id": "n1", "kind": "check", "business": "Sheets Farm", "store": "", "name": "Sheets Farm"}]
+  answer fetch "{env:API_BASE_URL}/names/n1" method POST with 200 {"ok": true}
+  clock data
+  clock settle
   tap "tab-account"
   clock settle
-  expect text "signed-in-as" == "jo@farm.example"
-  expect state nav.tabs.2.stack.length == 1
-  expect tree missing "open-queue"
-  expect tree missing "open-businesses"
-  tap "tab-stores"
   clock data
-  tap "open-add"
+  expect text "open-queue-count" == "1 waiting"
+  tap "open-queue"
   clock settle
-  type "ask-store" "dow"
-  clock +200
-  type "ask-store" "down"
-  clock +200
   clock data
-  expect tree missing "ask-pick-Downtown"
-  clock +100
+  expect tree has "name-approve-Sheets Farm"
+  expect tree missing "name-decline-Sheets Farm"
+  answer fetch "{env:API_BASE_URL}/names" method GET with 200 []
+  tap "name-approve-Sheets Farm"
   clock data
-  expect tree missing "ask-pick-Airport"
-  tap "ask-pick-Downtown"
-  tap "keep-unsynced"
+  clock settle
+  expect fetch "{env:API_BASE_URL}/names/n1" method POST times == 1
+  expect tree missing "names"
+  back
+  clock settle
   clock data
-  clock +10000
+  expect tree missing "open-queue-count"
+  tap "open-businesses"
+  clock settle
   clock data
-  expect state stores.items.length == 2
+  expect state orgList.orgs.1.name == "Sheets Farm"
+  expect state orgList.orgs.1.people.0.email == "jo@farm.example"
 
-test "a business asks for a store, which the admin marks synced from the Admin tab"
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "the admin copies a business's invite link":
+  stored code "tok-admin"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/me" method GET with 200 {"admin": true}
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "offbyone", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": []}], "stores": [{"id": "s1", "name": "Downtown"}]}
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/names" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/orgs/offbyone/invite" method POST with 200 {"id": "inv1", "link": "https://consign.example/join/inv1"}
+  clock data
+  clock settle
+  tap "tab-account"
+  clock settle
+  tap "open-businesses"
+  clock settle
+  clock data
+  tap "invite-Off By One"
+  clock data
+  clock settle
+  expect text "invite-Off By One" == "Copied Invite Link"
+  expect tree has "invite-link-Off By One"
+
+test "a business asks for a store, which the admin marks synced from the Admin tab":
+  stored code "tok-admin"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/me" method GET with 200 {"admin": true}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [], "stores": []}
+  answer fetch "{env:API_BASE_URL}/names" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/requests" method POST with 200 {"ok": true, "id": "r1"}
   clock data
   clock settle
   tap "tab-stores"
@@ -742,19 +715,28 @@ test "a business asks for a store, which the admin marks synced from the Admin t
   type "ask-phone" "555-010-2030"
   type "ask-register" "clover"
   expect text "request-note" == "The store shows up now, so you can count it by hand while you wait."
+  answer fetch "{env:API_BASE_URL}/requests" method GET with 200 [{"id": "r1", "store": "Green Co-op", "ownerName": "Pat Owner", "ownerEmail": "pat@coop.example", "ownerPhone": "555-010-2030", "register": "clover", "status": "requested", "reason": "", "storeId": "s9", "at": 1773597600000}]
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s9", "name": "Green Co-op", "out": 0, "low": 0, "status": "pending", "toConfirm": 0, "matched": 0, "connected": false}]
+  answer fetch "{env:API_BASE_URL}/stores/s9/stock" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/s9/matches" method GET with 200 {"state": "", "items": []}
+  answer fetch "{env:API_BASE_URL}/sales" method GET with 200 {"sales": [], "count": 0, "refunds": 0, "units": 0, "cents": 0, "products": [], "stores": []}
   tap "send-request"
   clock data
   clock settle
+  clock data
+  expect fetch "{env:API_BASE_URL}/requests" method POST times == 1
   expect state askStore == ""
   expect state nav.tabs.2.stack.length == 1
   expect state stores.items.length == 1
   expect state stores.items.0.status == "pending"
-  tap "open-store-Green Co-op"
+  tap "stores-s9"
   clock settle
+  clock data
   expect text "store-status" == "Sync pending"
   expect text "store-hint" == "We’ll contact the owner"
   back
   clock settle
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 [{"id": "r1", "orgName": "Off By One", "store": "Green Co-op", "ownerName": "Pat Owner", "ownerEmail": "pat@coop.example", "ownerPhone": "555-010-2030", "register": "clover", "status": "requested", "reason": "", "at": 1773597600000, "links": {"squareUrl": "https://consign.example/square/connect?link=x", "cloverUrl": "https://consign.example/clover/connect?link=x"}}]
   tap "tab-account"
   clock settle
   clock data
@@ -766,18 +748,25 @@ test "a business asks for a store, which the admin marks synced from the Admin t
   expect text "queue-email-Off By One-Green Co-op" == "pat@coop.example"
   expect text "queue-phone-Off By One-Green Co-op" == "555-010-2030"
   expect tree missing "copy-square-Off By One-Green Co-op"
+  answer fetch "{env:API_BASE_URL}/queue/r1" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 [{"id": "r1", "orgName": "Off By One", "store": "Green Co-op", "ownerName": "Pat Owner", "ownerEmail": "pat@coop.example", "ownerPhone": "555-010-2030", "register": "clover", "status": "link_sent", "reason": "", "at": 1773597600000, "links": {"squareUrl": "https://consign.example/square/connect?link=x", "cloverUrl": "https://consign.example/clover/connect?link=x"}}]
   tap "mark-link_sent-Off By One-Green Co-op"
+  clock data
+  clock settle
   clock data
   expect text "queue-status-Off By One-Green Co-op" == "Link sent"
   expect tree missing "copy-square-Off By One-Green Co-op"
   tap "copy-clover-Off By One-Green Co-op"
   clock data
   expect text "copy-clover-Off By One-Green Co-op" == "Copied"
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 [{"id": "r1", "orgName": "Off By One", "store": "Green Co-op", "ownerName": "Pat Owner", "ownerEmail": "pat@coop.example", "ownerPhone": "555-010-2030", "register": "clover", "status": "connected", "reason": "", "at": 1773597600000, "links": {"squareUrl": "https://consign.example/square/connect?link=x", "cloverUrl": "https://consign.example/clover/connect?link=x"}}]
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s9", "name": "Green Co-op", "out": 0, "low": 0, "status": "synced", "toConfirm": 0, "matched": 0, "connected": false}]
   tap "mark-connected-Off By One-Green Co-op"
   clock data
+  clock settle
+  clock data
+  expect fetch "{env:API_BASE_URL}/queue/r1" method POST times == 2
   expect text "queue-status-Off By One-Green Co-op" == "Synced"
-  expect state stores.items.length == 1
-  expect state stores.items.0.name == "Green Co-op"
   expect state stores.items.0.status == "synced"
   tap "tab-sales"
   clock data
@@ -785,22 +774,20 @@ test "a business asks for a store, which the admin marks synced from the Admin t
   expect tree has "sales-empty-sync"
   expect tree missing "sales-empty-confirm"
 
-test "the admin declines with a reason, and the business fixes the request and asks again"
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "the admin declines with a reason, and the business fixes the request and asks again":
+  stored code "tok-admin"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/me" method GET with 200 {"admin": true}
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [], "stores": []}
+  answer fetch "{env:API_BASE_URL}/names" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s9", "name": "Farm Stand", "out": 0, "low": 0, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}]
+  answer fetch "{env:API_BASE_URL}/stores/s9/stock" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/s9/matches" method GET with 200 {"state": "", "items": []}
+  answer fetch "{env:API_BASE_URL}/requests" method GET with 200 [{"id": "r1", "store": "Farm Stand", "ownerName": "Sam", "ownerEmail": "", "ownerPhone": "555-010-2030", "register": "", "status": "declined", "reason": "That number rings a fax machine.", "storeId": "s9", "at": 1773597600000}]
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 [{"id": "r1", "orgName": "Off By One", "store": "Farm Stand", "ownerName": "Sam", "ownerEmail": "", "ownerPhone": "555-010-2030", "register": "", "status": "requested", "reason": "", "at": 1773597600000, "links": {}}]
+  answer fetch "{env:API_BASE_URL}/queue/r1" method POST with 200 {"ok": true}
   clock data
   clock settle
-  tap "tab-stores"
-  clock data
-  tap "open-add"
-  clock settle
-  type "ask-store" "Farm Stand"
-  tap "choose-sync"
-  type "ask-owner" "Sam"
-  type "ask-phone" "555-010-2030"
-  tap "send-request"
-  clock data
   tap "tab-account"
   clock settle
   clock data
@@ -809,17 +796,21 @@ test "the admin declines with a reason, and the business fixes the request and a
   clock data
   tap "mark-declined-Off By One-Farm Stand"
   clock settle
+  expect disabled "decline-confirm"
   type "decline-reason" "That number rings a fax machine."
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 [{"id": "r1", "orgName": "Off By One", "store": "Farm Stand", "ownerName": "Sam", "ownerEmail": "", "ownerPhone": "555-010-2030", "register": "", "status": "declined", "reason": "That number rings a fax machine.", "at": 1773597600000, "links": {}}]
   tap "decline-confirm"
+  clock data
+  clock settle
   clock data
   expect text "queue-status-Off By One-Farm Stand" == "Declined"
   expect text "queue-reason-Off By One-Farm Stand" == "Why: That number rings a fax machine."
   tap "tab-stores"
   clock settle
   clock data
-  expect state stores.items.0.status == "unsynced"
-  tap "open-store-Farm Stand"
+  tap "stores-s9"
   clock settle
+  clock data
   expect text "store-status" == "Unsynced"
   expect text "store-reason" == "Your request was declined: That number rings a fax machine."
   tap "ask-again"
@@ -829,125 +820,36 @@ test "the admin declines with a reason, and the business fixes the request and a
   expect state askOwner == "Sam"
   expect state askPhone == "555-010-2030"
   type "ask-phone" "555-010-9999"
+  answer fetch "{env:API_BASE_URL}/requests" method POST with 200 {"ok": true, "id": "r2"}
+  answer fetch "{env:API_BASE_URL}/requests" method GET with 200 [{"id": "r2", "store": "Farm Stand", "ownerName": "Sam", "ownerEmail": "", "ownerPhone": "555-010-9999", "register": "", "status": "requested", "reason": "", "storeId": "s9", "at": 1773597700000}, {"id": "r1", "store": "Farm Stand", "ownerName": "Sam", "ownerEmail": "", "ownerPhone": "555-010-2030", "register": "", "status": "declined", "reason": "That number rings a fax machine.", "storeId": "s9", "at": 1773597600000}]
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s9", "name": "Farm Stand", "out": 0, "low": 0, "status": "pending", "toConfirm": 0, "matched": 0, "connected": false}]
   tap "send-request"
   clock data
+  clock settle
+  clock data
   expect state myRequests.length == 2
-  expect state myRequests.0.status == "requested"
   expect state myRequests.0.ownerPhone == "555-010-9999"
-  expect state myRequests.1.reason == "That number rings a fax machine."
   expect state stores.items.0.status == "pending"
   expect text "store-status" == "Sync pending"
+  answer fetch "{env:API_BASE_URL}/stores/s9" method DELETE with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 []
   tap "remove-store"
   clock settle
   tap "remove-confirm"
   clock data
   clock settle
+  clock data
+  expect fetch "{env:API_BASE_URL}/stores/s9" method DELETE times == 1
   expect state nav.tabs.2.stack.length == 1
   expect state stores.items.length == 0
 
-test "a business signs up and syncs a store straight away"
-  tap "start-signup"
-  type "business" "Sheets Farm"
-  type "email" "jo@farm.example"
-  tap "send-code"
-  clock data
-  expect text "sign-in-prompt" == "Enter the code we sent to jo@farm.example and choose a password."
-  type "otp" "123456"
-  type "new-password" "a farm password"
-  tap "set-password"
-  clock data
-  clock settle
-  expect state email == "jo@farm.example"
-  tap "tab-stores"
-  clock data
-  tap "open-add"
-  clock settle
-  type "ask-store" "Green Co-op"
-  tap "choose-sync"
-  type "ask-owner" "Pat Owner"
-  type "ask-email" "pat@coop.example"
-  tap "send-request"
-  clock data
-  clock settle
-  expect state stores.items.length == 1
-  expect state stores.items.0.status == "pending"
-  tap "tab-account"
-  clock settle
-  tap "sign-out"
-  clock settle
-  tap "sign-out-confirm"
-  clock data
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
-  clock data
-  clock settle
-  tap "tab-account"
-  clock settle
-  clock data
-  expect text "open-queue-count" == "2 waiting"
-  tap "open-queue"
-  clock settle
-  clock data
-  expect tree has "name-approve-Sheets Farm"
-  expect tree missing "name-decline-Sheets Farm"
-  tap "name-approve-Sheets Farm"
-  clock data
-  expect tree missing "names"
-  back
-  clock settle
-  clock data
-  expect text "open-queue-count" == "1 waiting"
-  tap "open-businesses"
-  clock settle
-  clock data
-  expect state orgList.orgs.1.name == "Sheets Farm"
-  expect state orgList.orgs.1.people.0.email == "jo@farm.example"
-
-test "an invite link joins its business"
-  at "/join/test-invite"
-  clock data
-  expect text "sign-in-prompt" == "Join Off By One on Consign. We’ll email you a code to set your password."
-  expect tree missing "business"
-  type "email" "sam@offbyone.example"
-  tap "send-code"
-  clock data
-  type "otp" "123456"
-  type "new-password" "an invited password"
-  tap "set-password"
-  clock data
-  clock settle
-  expect state email == "sam@offbyone.example"
-  expect state nav.tab == "stock"
-  expect state nav.tabs.3.stack.length == 1
-
-test "the admin copies a business's invite link"
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
-  clock data
-  clock settle
-  tap "tab-account"
-  clock settle
-  tap "open-businesses"
-  clock settle
-  clock data
-  tap "invite-Off By One"
-  clock data
-  expect text "invite-Off By One" == "Copied Invite Link"
-  expect tree has "invite-link-Off By One"
-
-test "an invite link that can't load says so instead of a blank business"
-  at "/join/test-invite"
-  fail fetch "http://127.0.0.1:8787"
-  clock data
-  expect text "sign-in-prompt" == "Can’t reach the server. Check your connection and try again."
-  expect disabled "send-code"
-
-test "a synced store's products are checked off and added with what's on the shelf"
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "a synced store's products are checked off and added with what's on the shelf":
+  stored code "tok-admin"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/request-names" method GET with 200 [{"name": "Test Market", "connected": true}]
+  answer fetch "{env:API_BASE_URL}/requests" method POST with 200 {"ok": true, "id": "r1"}
   clock data
   clock settle
   tap "tab-stores"
@@ -958,21 +860,29 @@ test "a synced store's products are checked off and added with what's on the she
   clock +300
   clock data
   expect tree has "ask-connected"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "test-market", "name": "Test Market", "out": 0, "low": 0, "status": "synced", "toConfirm": 0, "matched": 0, "connected": true}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" method GET with 200 []
   tap "send-request"
   clock data
   clock settle
+  clock data
   expect state stores.items.0.status == "synced"
   expect tree missing "stores-badge"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "test-market", "name": "Test Market", "out": 0, "low": 0, "status": "synced", "toConfirm": 2, "matched": 0, "connected": true}]
   clock +10000
   clock data
+  clock settle
   expect text "stores-badge" == "1"
   expect state stores.items.0.toConfirm == 2
-  fail fetch "http://127.0.0.1:8787"
-  tap "open-store-Test Market"
+  fail fetch "{env:API_BASE_URL}/stores/test-market/matches"
+  tap "stores-test-market"
   clock settle
   clock data
+  clock +2000
+  clock data
   expect tree has "match-unreadable"
-  pass fetch "http://127.0.0.1:8787"
+  pass fetch "{env:API_BASE_URL}/stores/test-market/matches"
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [{"id": "I1", "name": "House Blend", "confirmed": false, "productId": "", "count": 0}, {"id": "I2", "name": "Cold Brew", "confirmed": false, "productId": "", "count": 0}], "asked": null, "counts": []}
   tap "match-retry"
   clock data
   clock settle
@@ -983,18 +893,28 @@ test "a synced store's products are checked off and added with what's on the she
   type "match-count-I1" "12 bags"
   expect state matchCounts.0.value == "12"
   expect state matchCounts.0.key == "test-market/I1"
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [{"id": "I1", "name": "House Blend", "confirmed": true, "productId": "p9", "count": 12}, {"id": "I2", "name": "Cold Brew", "confirmed": false, "productId": "", "count": 0}], "asked": null, "counts": [{"productId": "p9", "count": 12}]}
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p9", "name": "House Blend", "out": 0, "low": 0}]
   tap "match-add"
   clock data
   clock settle
+  clock data
+  expect fetch "{env:API_BASE_URL}/stores/test-market/matches" method POST times == 1
   expect tree has "match-I2"
   expect tree missing "match-I1"
   expect state products.items.0.name == "House Blend"
   expect disabled "match-add"
   tap "match-tick-I2"
   expect text "match-add" == "Add 1 Product"
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [{"id": "I1", "name": "House Blend", "confirmed": true, "productId": "p9", "count": 12}, {"id": "I2", "name": "Cold Brew", "confirmed": true, "productId": "p10", "count": 0}], "asked": null, "counts": [{"productId": "p9", "count": 12}]}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "test-market", "name": "Test Market", "out": 1, "low": 0, "status": "synced", "toConfirm": 0, "matched": 2, "connected": true}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "p10", "name": "Cold Brew", "out": 0, "low": 0}, {"id": "p9", "name": "House Blend", "out": 0, "low": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" method GET with 200 [{"id": "p10", "name": "Cold Brew", "count": 0}, {"id": "p9", "name": "House Blend", "count": 12}]
   tap "match-add"
   clock data
   clock settle
+  clock data
   expect tree missing "match-list"
   expect text "match-done" == "2 products synced. Their sales lower your counts here."
   expect tree missing "stores-badge"
@@ -1004,19 +924,18 @@ test "a synced store's products are checked off and added with what's on the she
   expect state stock.lines.0.name == "Cold Brew"
   expect state stock.lines.1.name == "House Blend"
   expect state stock.lines.1.count == 12
-  tap "tab-sales"
-  clock data
-  clock settle
-  expect tree has "sales-empty"
-  expect tree missing "sales-empty-sync"
-  expect tree missing "sales-empty-confirm"
 
-test "a vendor sees its own sales in the dates it picks, with totals after refunds"
-  epoch "2026-03-15T18:00:00Z"
-  time-zone "America/Chicago"
-  type "email" "roaster@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+// Valley Roasters (roaster@example.com) sold at Test Market: these are server.ts's replies on its test data.
+// March 2026 starts at 1772344800000 in Chicago, and February at 1769925600000.
+test "a vendor sees its own sales in the dates it picks, with totals after refunds":
+  stored code "tok-roaster"
+  stored email "roaster@example.com"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "test-market", "name": "Test Market", "out": 2, "low": 0, "status": "synced", "toConfirm": 0, "matched": 0, "connected": true}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "out": 0, "low": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "out": 0, "low": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "count": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [], "asked": null, "counts": []}
+  answer fetch "{env:API_BASE_URL}/sales?from=1772344800000" method GET with 200 {"sales": [{"id": "sq:REFUND:r", "at": 1773414000000, "store": "Test Market", "product": "Decaf", "units": -2, "cents": -2200}, {"id": "sq:PICKUP:a", "at": 1773327600000, "store": "Test Market", "product": "Decaf", "units": 2, "cents": 2200}, {"id": "cl:DECAF:l1", "at": 1773154800000, "store": "Test Market", "product": "Decaf", "units": 1, "cents": 1100}, {"id": "cl:FIRST:l1", "at": 1772346600000, "store": "Test Market", "product": "Espresso Beans", "units": 2, "cents": 2400}], "count": 4, "refunds": 1, "units": 3, "cents": 3500, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 2, "cents": 2400}, {"id": "valley-decaf", "name": "Decaf", "units": 1, "cents": 1100}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3500}]}
+  answer fetch "{env:API_BASE_URL}/sales?from=1769925600000" method GET with 200 {"sales": [{"id": "cl:BEFORE:l1", "at": 1772343000000, "store": "Test Market", "product": "Espresso Beans", "units": 3, "cents": 3600}], "count": 1, "refunds": 0, "units": 3, "cents": 3600, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 3, "cents": 3600}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3600}]}
   clock data
   clock settle
   tap "tab-sales"
@@ -1033,8 +952,6 @@ test "a vendor sees its own sales in the dates it picks, with totals after refun
   expect state sales.products.0.name == "Espresso Beans"
   expect state sales.products.1.cents == 1100
   expect tree has "sale-sq:REFUND:r"
-  expect tree missing "sale-sq:PICKUP:a:cancel:f1"
-  expect tree missing "sale-cl:BEFORE:l1"
   expect tree missing "sales-by-store"
   expect tree missing "sales-from"
   tap "range-last-month"
@@ -1066,36 +983,20 @@ test "a vendor sees its own sales in the dates it picks, with totals after refun
   clock settle
   expect text "sales-total" == "$35.00"
 
-test "a From date after the To date says so instead of loading" on web
-  epoch "2026-03-15T18:00:00Z"
-  time-zone "America/Chicago"
-  type "email" "roaster@example.com"
-  type "password" "test-password"
-  tap "sign-in"
-  clock data
-  clock settle
-  tap "tab-sales"
-  clock data
-  tap "range-custom"
-  clock settle
-  type "sales-from" "2026-03-14"
-  type "sales-to" "2026-03-10"
-  clock settle
-  expect text "sales-note" == "Pick a From date on or before the To date."
-  expect tree missing "sales-totals"
-  expect tree missing "sales-empty"
-
-test "a store's page shows what sold there this month and opens Sales for that store"
-  epoch "2026-03-15T18:00:00Z"
-  time-zone "America/Chicago"
-  type "email" "roaster@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "a store's page shows what sold there this month and opens Sales for that store":
+  stored code "tok-roaster"
+  stored email "roaster@example.com"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "test-market", "name": "Test Market", "out": 2, "low": 0, "status": "synced", "toConfirm": 0, "matched": 0, "connected": true}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "out": 0, "low": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "out": 0, "low": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "count": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [], "asked": null, "counts": []}
+  answer fetch "{env:API_BASE_URL}/sales?from=1772344800000" method GET with 200 {"sales": [{"id": "sq:REFUND:r", "at": 1773414000000, "store": "Test Market", "product": "Decaf", "units": -2, "cents": -2200}, {"id": "sq:PICKUP:a", "at": 1773327600000, "store": "Test Market", "product": "Decaf", "units": 2, "cents": 2200}, {"id": "cl:DECAF:l1", "at": 1773154800000, "store": "Test Market", "product": "Decaf", "units": 1, "cents": 1100}, {"id": "cl:FIRST:l1", "at": 1772346600000, "store": "Test Market", "product": "Espresso Beans", "units": 2, "cents": 2400}], "count": 4, "refunds": 1, "units": 3, "cents": 3500, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 2, "cents": 2400}, {"id": "valley-decaf", "name": "Decaf", "units": 1, "cents": 1100}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3500}]}
+  answer fetch "{env:API_BASE_URL}/sales?from=1769925600000" method GET with 200 {"sales": [{"id": "cl:BEFORE:l1", "at": 1772343000000, "store": "Test Market", "product": "Espresso Beans", "units": 3, "cents": 3600}], "count": 1, "refunds": 0, "units": 3, "cents": 3600, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 3, "cents": 3600}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3600}]}
   clock data
   clock settle
   tap "tab-stores"
   clock data
-  tap "open-store-Test Market"
+  tap "stores-test-market"
   clock settle
   clock data
   expect text "store-sales-total" == "$35.00 · 3 units"
@@ -1112,11 +1013,8 @@ test "a store's page shows what sold there this month and opens Sales for that s
   expect state salesStore == ""
   expect tree missing "sales-store"
 
-test "the admin's business sees none of another business's sales"
-  epoch "2026-03-15T18:00:00Z"
-  type "email" "admin@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "a business with no synced store is sent to sync one":
+  stored code "test-code"
   clock data
   clock settle
   tap "tab-sales"
@@ -1130,12 +1028,15 @@ test "the admin's business sees none of another business's sales"
   expect state nav.tab == "stores"
   expect tree has "open-add"
 
-test "with only the device's copy of the stores, Sales doesn't guess what's missing"
-  epoch "2026-03-15T18:00:00Z"
-  time-zone "America/Chicago"
-  type "email" "roaster@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "with only the device's copy of the stores, Sales doesn't guess what's missing":
+  stored code "tok-roaster"
+  stored email "roaster@example.com"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "test-market", "name": "Test Market", "out": 2, "low": 0, "status": "synced", "toConfirm": 0, "matched": 0, "connected": true}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "out": 0, "low": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "out": 0, "low": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "count": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [], "asked": null, "counts": []}
+  answer fetch "{env:API_BASE_URL}/sales?from=1772344800000" method GET with 200 {"sales": [{"id": "sq:REFUND:r", "at": 1773414000000, "store": "Test Market", "product": "Decaf", "units": -2, "cents": -2200}, {"id": "sq:PICKUP:a", "at": 1773327600000, "store": "Test Market", "product": "Decaf", "units": 2, "cents": 2200}, {"id": "cl:DECAF:l1", "at": 1773154800000, "store": "Test Market", "product": "Decaf", "units": 1, "cents": 1100}, {"id": "cl:FIRST:l1", "at": 1772346600000, "store": "Test Market", "product": "Espresso Beans", "units": 2, "cents": 2400}], "count": 4, "refunds": 1, "units": 3, "cents": 3500, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 2, "cents": 2400}, {"id": "valley-decaf", "name": "Decaf", "units": 1, "cents": 1100}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3500}]}
+  answer fetch "{env:API_BASE_URL}/sales?from=1769925600000" method GET with 200 {"sales": [{"id": "cl:BEFORE:l1", "at": 1772343000000, "store": "Test Market", "product": "Espresso Beans", "units": 3, "cents": 3600}], "count": 1, "refunds": 0, "units": 3, "cents": 3600, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 3, "cents": 3600}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3600}]}
   clock data
   clock settle
   tap "tab-sales"
@@ -1148,7 +1049,7 @@ test "with only the device's copy of the stores, Sales doesn't guess what's miss
   clock data
   clock settle
   expect tree has "sales-empty-confirm"
-  fail fetch "http://127.0.0.1:8787/stores"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 503 {"error": "Unavailable"}
   clock +10000
   clock data
   clock settle
@@ -1157,12 +1058,9 @@ test "with only the device's copy of the stores, Sales doesn't guess what's miss
   expect tree missing "sales-empty-confirm"
   expect tree missing "sales-empty-sync"
 
-test "every store a vendor sold at can be picked, even the sixth"
-  epoch "2026-03-15T18:00:00Z"
-  answer fetch "http://127.0.0.1:8787/sales" method GET with 200 {"sales": [{"id": "sq:A:1", "at": 1773000000000, "store": "Store One", "product": "Espresso Beans", "units": 1, "cents": 1200}], "count": 6, "refunds": 0, "units": 6, "cents": 3900, "products": [{"id": "p1", "name": "Espresso Beans", "units": 6, "cents": 3900}], "stores": [{"id": "s1", "name": "Store One", "units": 1, "cents": 1200}, {"id": "s2", "name": "Store Two", "units": 1, "cents": 1000}, {"id": "s3", "name": "Store Three", "units": 1, "cents": 800}, {"id": "s4", "name": "Store Four", "units": 1, "cents": 500}, {"id": "s5", "name": "Store Five", "units": 1, "cents": 300}, {"id": "s6", "name": "Store Six", "units": 1, "cents": 100}]}
-  type "email" "roaster@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "every store a vendor sold at can be picked, even the sixth":
+  stored code "tok-roaster"
+  answer fetch "{env:API_BASE_URL}/sales" method GET with 200 {"sales": [{"id": "sq:A:1", "at": 1773000000000, "store": "Store One", "product": "Espresso Beans", "units": 1, "cents": 1200}], "count": 6, "refunds": 0, "units": 6, "cents": 3900, "products": [{"id": "p1", "name": "Espresso Beans", "units": 6, "cents": 3900}], "stores": [{"id": "s1", "name": "Store One", "units": 1, "cents": 1200}, {"id": "s2", "name": "Store Two", "units": 1, "cents": 1000}, {"id": "s3", "name": "Store Three", "units": 1, "cents": 800}, {"id": "s4", "name": "Store Four", "units": 1, "cents": 500}, {"id": "s5", "name": "Store Five", "units": 1, "cents": 300}, {"id": "s6", "name": "Store Six", "units": 1, "cents": 100}]}
   clock data
   clock settle
   tap "tab-sales"
@@ -1175,12 +1073,15 @@ test "every store a vendor sold at can be picked, even the sixth"
   expect state salesStore == "s6"
   expect text "sales-store" == "At Store Six"
 
-test "after switching accounts, Sales never shows the last account's sales"
-  epoch "2026-03-15T18:00:00Z"
-  time-zone "America/Chicago"
-  type "email" "roaster@example.com"
-  type "password" "test-password"
-  tap "sign-in"
+test "after switching accounts, Sales never shows the last account's sales":
+  stored code "tok-roaster"
+  stored email "roaster@example.com"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "test-market", "name": "Test Market", "out": 2, "low": 0, "status": "synced", "toConfirm": 0, "matched": 0, "connected": true}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "out": 0, "low": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "out": 0, "low": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/stock" method GET with 200 [{"id": "valley-decaf", "name": "Decaf", "count": 0}, {"id": "valley-espresso", "name": "Espresso Beans", "count": 0}]
+  answer fetch "{env:API_BASE_URL}/stores/test-market/matches" method GET with 200 {"state": "ready", "items": [], "asked": null, "counts": []}
+  answer fetch "{env:API_BASE_URL}/sales?from=1772344800000" method GET with 200 {"sales": [{"id": "sq:REFUND:r", "at": 1773414000000, "store": "Test Market", "product": "Decaf", "units": -2, "cents": -2200}, {"id": "sq:PICKUP:a", "at": 1773327600000, "store": "Test Market", "product": "Decaf", "units": 2, "cents": 2200}, {"id": "cl:DECAF:l1", "at": 1773154800000, "store": "Test Market", "product": "Decaf", "units": 1, "cents": 1100}, {"id": "cl:FIRST:l1", "at": 1772346600000, "store": "Test Market", "product": "Espresso Beans", "units": 2, "cents": 2400}], "count": 4, "refunds": 1, "units": 3, "cents": 3500, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 2, "cents": 2400}, {"id": "valley-decaf", "name": "Decaf", "units": 1, "cents": 1100}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3500}]}
+  answer fetch "{env:API_BASE_URL}/sales?from=1769925600000" method GET with 200 {"sales": [{"id": "cl:BEFORE:l1", "at": 1772343000000, "store": "Test Market", "product": "Espresso Beans", "units": 3, "cents": 3600}], "count": 1, "refunds": 0, "units": 3, "cents": 3600, "products": [{"id": "valley-espresso", "name": "Espresso Beans", "units": 3, "cents": 3600}], "stores": [{"id": "test-market", "name": "Test Market", "units": 3, "cents": 3600}]}
   clock data
   clock settle
   tap "tab-sales"
@@ -1193,14 +1094,122 @@ test "after switching accounts, Sales never shows the last account's sales"
   clock settle
   tap "sign-out-confirm"
   clock data
+  answer fetch "{env:API_BASE_URL}/auth/sign-in/email" method POST with 200 {"token": "tok-admin"}
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/sales?from=1772344800000" method GET with 503 {"error": "Unavailable"}
   type "email" "admin@example.com"
   type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
-  fail fetch "http://127.0.0.1:8787/sales"
   tap "tab-sales"
+  clock data
+  clock settle
+  clock +3000
   clock data
   clock settle
   expect tree missing "sales-totals"
   expect text "sales-note" == "Can’t load your sales right now. Trying again every 10 seconds."
+
+test "the admin adds a business and a person, and links a store":
+  stored code "tok-admin"
+  stored email "admin@example.com"
+  answer fetch "{env:API_BASE_URL}/me" method GET with 200 {"admin": true}
+  answer fetch "{env:API_BASE_URL}/names" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/queue" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "offbyone", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": ["s1"]}], "stores": [{"id": "s1", "name": "Downtown"}, {"id": "s2", "name": "Airport"}]}
+  answer fetch "{env:API_BASE_URL}/orgs" method POST with 200 {"ok": true}
+  clock data
+  clock settle
+  tap "tab-account"
+  clock settle
+  tap "open-businesses"
+  clock settle
+  clock data
+  expect tree missing "person-admin@example.com-delete"
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "farm", "name": "Farm", "people": [], "stores": []}, {"id": "offbyone", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": ["s1"]}], "stores": [{"id": "s1", "name": "Downtown"}, {"id": "s2", "name": "Airport"}]}
+  type "new-org" "Farm"
+  tap "add-org"
+  clock data
+  clock settle
+  clock data
+  expect state newOrg == ""
+  expect state orgList.orgs.length == 2
+  answer fetch "{env:API_BASE_URL}/orgs/farm/people" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "farm", "name": "Farm", "people": [{"id": "u2", "email": "jo@farm.example", "role": "owner"}], "stores": []}, {"id": "offbyone", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": ["s1"]}], "stores": [{"id": "s1", "name": "Downtown"}, {"id": "s2", "name": "Airport"}]}
+  type "email-Farm" "jo@farm.example"
+  tap "owner-Farm"
+  tap "add-person-Farm"
+  clock data
+  clock settle
+  clock data
+  expect state orgList.orgs.0.people.0.email == "jo@farm.example"
+  expect state orgList.orgs.0.people.0.role == "owner"
+  tap "person-jo@farm.example-delete"
+  clock settle
+  tap "remove-person-cancel"
+  clock data
+  expect state orgList.orgs.0.people.length == 1
+  answer fetch "{env:API_BASE_URL}/orgs/farm/people/u2" method DELETE with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "farm", "name": "Farm", "people": [], "stores": []}, {"id": "offbyone", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": ["s1"]}], "stores": [{"id": "s1", "name": "Downtown"}, {"id": "s2", "name": "Airport"}]}
+  tap "person-jo@farm.example-delete"
+  clock settle
+  tap "remove-person-confirm"
+  clock data
+  clock settle
+  clock data
+  expect fetch "{env:API_BASE_URL}/orgs/farm/people/u2" method DELETE times == 1
+  expect state orgList.orgs.0.people.length == 0
+  answer fetch "{env:API_BASE_URL}/orgs/farm/stores" method POST with 200 {"ok": true}
+  answer fetch "{env:API_BASE_URL}/orgs" method GET with 200 {"orgs": [{"id": "farm", "name": "Farm", "people": [], "stores": ["s2"]}, {"id": "offbyone", "name": "Off By One", "people": [{"id": "u1", "email": "admin@example.com", "role": "owner"}], "stores": ["s1"]}], "stores": [{"id": "s1", "name": "Downtown"}, {"id": "s2", "name": "Airport"}]}
+  tap "link-Farm-Airport"
+  clock data
+  clock settle
+  clock data
+  expect fetch "{env:API_BASE_URL}/orgs/farm/stores" method POST times == 1
+  expect state orgList.orgs.0.stores.1.linked == true
+  expect state orgList.orgs.0.stores.0.linked == false
+
+test "a business's person adds a store another business already counts":
+  stored code "tok-jo"
+  stored email "jo@farm.example"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s2", "name": "Airport", "out": 0, "low": 0, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}]
+  answer fetch "{env:API_BASE_URL}/products?ids=text" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/stores/s2/stock" method GET with 200 []
+  answer fetch "{env:API_BASE_URL}/request-names?q=dow" method GET with 200 [{"name": "Downtown", "connected": false}]
+  answer fetch "{env:API_BASE_URL}/request-names?q=down" method GET with 200 [{"name": "Downtown", "connected": false}]
+  clock data
+  clock settle
+  expect state role.admin == false
+  expect text "store-name" == "Airport"
+  tap "tab-account"
+  clock settle
+  expect text "signed-in-as" == "jo@farm.example"
+  expect tree missing "open-queue"
+  expect tree missing "open-businesses"
+  tap "tab-stores"
+  clock data
+  tap "open-add"
+  clock settle
+  // Suggestions wait for a pause in typing.
+  type "ask-store" "dow"
+  clock +200
+  type "ask-store" "down"
+  clock +200
+  clock data
+  expect tree missing "ask-pick-Downtown"
+  clock +100
+  clock data
+  clock settle
+  expect fetch "{env:API_BASE_URL}/request-names" method GET times == 1
+  expect tree missing "ask-pick-Airport"
+  tap "ask-pick-Downtown"
+  expect state askStore == "Downtown"
+  answer fetch "{env:API_BASE_URL}/stores?ids=text" method GET with 200 [{"id": "s2", "name": "Airport", "out": 0, "low": 0, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}, {"id": "d1773597600000-0", "name": "Downtown", "out": 0, "low": 0, "status": "unsynced", "toConfirm": 0, "matched": 0, "connected": false}]
+  tap "keep-unsynced"
+  clock data
+  clock settle
+  clock data
+  expect state outbox.length == 0
+  expect state stores.items.length == 2

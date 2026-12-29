@@ -3,13 +3,14 @@
 # Usage: API_BASE_URL=https://<site>/api scripts/build-web.sh
 set -euo pipefail
 : "${API_BASE_URL:?Set API_BASE_URL to the deployed API, such as https://bmanquen-inventory-management.expo.app/api}"
+export API_BASE_URL
 
-# Exact is not on npm: build from this commit of expo/exact (the one the tests last passed on).
-EXACT_COMMIT=5237f57977898e4440ca395c43757e34022c4f43
+# Exact is not on npm: build its CLI from this commit of expo/exact (the one the tests last passed on).
+EXACT_COMMIT=cd60ec3ef8e12cbaa86a1ee8f4b99cddbd14ac14
 root=$(cd "$(dirname "$0")/.." && pwd)
-export EXACT=${EXACT:-$root/../exact}
+EXACT=${EXACT:-$root/../exact}
 
-if [ ! -e "$EXACT/scripts/app-cli.mjs" ]; then
+if [ ! -e "$EXACT/cli/Cargo.toml" ]; then
   git clone -q https://github.com/expo/exact.git "$EXACT"
   git -C "$EXACT" checkout -q "$EXACT_COMMIT"
 fi
@@ -18,9 +19,17 @@ fi
 command -v bun >/dev/null || { curl -fsSL https://bun.sh/install | bash; export PATH="$HOME/.bun/bin:$PATH"; }
 command -v rustup >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
 export PATH="$HOME/.cargo/bin:$PATH"
-(cd "$EXACT" && bun scripts/exact.mjs setup --platform web)
+command -v exact >/dev/null || (cd "$EXACT" && bun install --frozen-lockfile && cargo install --locked --path cli)
 
 # Exact builds only under dist/ or target/ inside the app, and `expo export` owns dist/.
 cd "$root"
-bun exact.mjs web-build --out target/web
+rm -rf target/web
+exact --static-web build . --out target/web
 rm -rf public && cp -R target/web public
+# Its documents (one per route, and routes.json, which maps paths to them) go under public/pages/, so no folder
+# such as public/products/ answers a page's URL ahead of src/server/page.ts. Their assets stay at the root.
+(cd target/web && find . \( -name '*.html' -o -name routes.json \) -print) | while read -r f; do
+  mkdir -p "public/pages/$(dirname "$f")"
+  mv "public/$f" "public/pages/$f"
+done
+find public -type d -empty -delete

@@ -28,8 +28,6 @@ theme
   idle.fill = #e0eff3  scheme=fixed
   status.saved = #3d9a5b  scheme=fixed
   status.saving = #c8a24a  scheme=fixed
-  // The store dropdown's shadow.
-  shadow = rgb(18 42 49 / 0.16)  scheme=fixed
 
 // The Stores tab: SF Symbols' storefront on Apple, Material Symbols' (Apache 2.0) elsewhere.
 icons
