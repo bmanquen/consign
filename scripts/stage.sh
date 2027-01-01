@@ -7,6 +7,6 @@ find_exact() {
 }
 
 stage() {
-  mkdir "$1"
-  cp -R app.contract app.forma app.json assets "$1/"
+  mkdir "$2"
+  cp -R "$1/app.contract" "$1/app.forma" "$1/app.json" "$1/assets" "$2/"
 }

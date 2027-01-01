@@ -38,7 +38,7 @@ if [ -z "${EXACT_BUNDLETOOL:-}" ]; then
   export EXACT_BUNDLETOOL="$out/bundletool-all-1.18.3.jar"
   curl -fsSL -o "$EXACT_BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 fi
-stage "$out/consign"
+stage "$root" "$out/consign"
 python3 -B "$EXACT/toolchain/mobile_worker.py" android "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/module" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")

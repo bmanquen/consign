@@ -16,7 +16,7 @@ cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)
-stage "$out/consign"
+stage "$root" "$out/consign"
 cp PrivacyInfo.xcprivacy "$out/consign/"
 python3 -B "$EXACT/toolchain/mobile_worker.py" ios "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" --privacy "$out/consign/PrivacyInfo.xcprivacy" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/device-input" > "$out/worker.json"
