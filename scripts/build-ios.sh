@@ -17,8 +17,9 @@ pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)
-mkdir "$out/consign"
-cp -R app.contract app.forma app.json PrivacyInfo.xcprivacy assets "$out/consign/"
+. scripts/stage.sh
+stage "$out/consign"
+cp PrivacyInfo.xcprivacy "$out/consign/"
 python3 -B "$EXACT/toolchain/mobile_worker.py" ios "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" --privacy "$out/consign/PrivacyInfo.xcprivacy" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/device-input" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")
