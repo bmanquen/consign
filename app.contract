@@ -1227,6 +1227,7 @@ component App:
                   inset=0
                   display="flex"
                   flex-direction="column"
+                  background-color="surface"
                   accent-color="brand"
                   // Where the sheet paints its header (Android), the search wraps under the title rather than squeezing it.
                   header display="flex" flex-wrap="wrap" align-items="center" column-gap="8px" padding="8px 16px":
@@ -1241,7 +1242,7 @@ component App:
                       aria-label="Search stores"
                       testId="store-search"
                       width="100%"
-                  list id="store-list" listStyle="plain" flex=1 min-height=0:
+                  list id="store-list" listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0:
                     section:
                       for s in storeMatches key=s.id:
                         button press=pickStore(s.id) role="radio" aria-checked=(s.id == current) testId=`pick-${s.id}`:
@@ -1263,7 +1264,7 @@ component App:
                 column navigationKey=`${e.id}` navigationScroll="org-list" position="absolute" inset=0 display="flex" flex-direction="column":
                   header display="flex" align-items="center" padding="8px 16px":
                     text "Businesses" role="heading" aria-level=1 flex=1
-                  list id="org-list" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
+                  list id="org-list" listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
                     if !role.admin:
                       section:
                         text "Only the admin can manage businesses."
@@ -1381,7 +1382,7 @@ component App:
                 column navigationKey=`${e.id}` navigationScroll="queue-list" position="absolute" inset=0 display="flex" flex-direction="column":
                   header display="flex" align-items="center" padding="8px 16px":
                     text "Store Requests" role="heading" aria-level=1 flex=1
-                  list id="queue-list" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
+                  list id="queue-list" listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
                     if !role.admin:
                       section:
                         text "Only the admin can answer store requests."
@@ -1458,12 +1459,12 @@ component App:
                               column testId=`queue-status-${q.orgName}-${q.store}` flex-shrink=0 align-self="center":
                                 Level(label=statusLabel(q.status), tone=statusTone(q.status))
               elif e.name == "add":
-                column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="add-form" position="absolute" inset=0 display="flex" flex-direction="column":
+                column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="add-form" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface" accent-color="brand":
                   header display="flex" align-items="center" column-gap="8px" padding="8px 16px":
                     button id="add-close" press=closeAdd aria-label="Close" testId="add-close":
                       image "symbol:close"
                     text "Add a Store" role="heading" aria-level=2 flex=1
-                  list id="add-form" listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
+                  list id="add-form" listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
                     section:
                       row:
                         input type="search"
@@ -1605,7 +1606,7 @@ component App:
                     button id="close" press=goBack aria-label="Back" testId="join-back":
                       image "symbol:back"
                     text "Invite" role="heading" aria-level=1 flex=1
-                  list id=`join-${e.id}` listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
+                  list id=`join-${e.id}` listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
                     section:
                       text (invite.error != "" ? invite.error : `You’re already signed in. To join ${invite.business} with another email, sign out, then open the invite link again.`) testId="join-signed-in"
               elif e.name == "store":
@@ -1623,7 +1624,7 @@ component App:
                         text-overflow="clip"
                         testId="store-title"
                   for st in stores.items.filter(x => x.id == e.params.id) key=st.id:
-                    list id=`store-page-${e.id}` listStyle="plain" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
+                    list id=`store-page-${e.id}` listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0 width="100%" max-width="43rem" margin="0px auto" box-sizing="border-box":
                       section:
                         column align-items="flex-start" gap=4:
                           if page.platform != "web":
@@ -1848,7 +1849,7 @@ component App:
                             button press=tab("stores") testId="no-stores":
                               text "Add a Store"
                       else:
-                        list listStyle="plain" flex-grow=(stock.store == current && shown.length == 0 ? 0 : 1) flex-shrink=1 flex-basis="auto" min-height=0 padding-bottom=(canUndo ? 80 : 0):
+                        list listStyle="plain" keyboardDismissMode="on-drag" flex-grow=(stock.store == current && shown.length == 0 ? 0 : 1) flex-shrink=1 flex-basis="auto" min-height=0 padding-bottom=(canUndo ? 80 : 0):
                           section:
                             if page.platform == "web":
                               button press=openStores popovertarget="store-menu" aria-label=`Store: ${currentName}. Change store` testId="store":
@@ -1965,7 +1966,7 @@ component App:
                               id="undo"
                             )
                     elif t.name == "sales":
-                      list listStyle="plain" flex=(salesEmpty ? "0 0 auto" : "1 1 0px") min-height=0 testId="sales-home":
+                      list listStyle="plain" keyboardDismissMode="on-drag" flex=(salesEmpty ? "0 0 auto" : "1 1 0px") min-height=0 testId="sales-home":
                         section:
                           row gap=6 flex-wrap="wrap":
                             Chip(
@@ -2119,7 +2120,7 @@ component App:
                               message="Sales of your products at synced stores show up here as the store rings them up."
                             )
                     elif t.name == "account":
-                      list listStyle="plain" flex=1 min-height=0 testId="account-home":
+                      list listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0 testId="account-home":
                         if role.admin:
                           section:
                             header:
@@ -2168,7 +2169,7 @@ component App:
                               text (failed(deleted) && !pending(deleted) ? authError(failureCode(failure(deleted)), failureReason(failure(deleted))) : "") role="alert"
                                 testId="delete-error"
                     else:
-                      list listStyle="plain" flex=1 min-height=0:
+                      list listStyle="plain" keyboardDismissMode="on-drag" flex=1 min-height=0:
                         section:
                           if t.name == "products":
                             row gap=8:
