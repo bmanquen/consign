@@ -23,9 +23,14 @@ export EXACT_STORE_KEYSTORE=$EXACT_KEYSTORE EXACT_STORE_ALIAS=$EXACT_KEY_ALIAS E
 export EXACT_STORE_CERT_SHA256
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+EXACT=$(cd "${EXACT:-$root/../exact}" && pwd)
+if [ -n "${EXACT_BUNDLETOOL:-}" ]; then
+  bundletool_dir=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)
+  EXACT_BUNDLETOOL=$bundletool_dir/$(basename "$EXACT_BUNDLETOOL")
+  export EXACT_BUNDLETOOL
+fi
 cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
-EXACT=$(cd "${EXACT:-$root/../exact}" && pwd)
 pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
@@ -34,9 +39,6 @@ if [ -z "${EXACT_BUNDLETOOL:-}" ]; then
   export EXACT_BUNDLETOOL="$out/bundletool-all-1.18.3.jar"
   curl -fsSL -o "$EXACT_BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 fi
-bundletool_dir=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)
-EXACT_BUNDLETOOL=$bundletool_dir/$(basename "$EXACT_BUNDLETOOL")
-export EXACT_BUNDLETOOL
 . scripts/stage.sh
 stage "$out/consign"
 python3 -B "$EXACT/toolchain/mobile_worker.py" android "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" \
