@@ -38,7 +38,7 @@ bundletool_dir=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)
 EXACT_BUNDLETOOL=$bundletool_dir/$(basename "$EXACT_BUNDLETOOL")
 export EXACT_BUNDLETOOL
 mkdir "$out/consign"
-cp -R app.contract app.forma app.json PrivacyInfo.xcprivacy assets "$out/consign/"
+cp -R app.contract app.forma app.json assets "$out/consign/"
 python3 -B "$EXACT/toolchain/mobile_worker.py" android "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/module" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")
