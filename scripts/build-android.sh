@@ -23,7 +23,9 @@ export EXACT_STORE_KEYSTORE=$EXACT_KEYSTORE EXACT_STORE_ALIAS=$EXACT_KEY_ALIAS E
 export EXACT_STORE_CERT_SHA256
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-EXACT=$(cd "${EXACT:-$root/../exact}" && pwd)
+pin=$(sed -n 's/^EXACT_COMMIT=//p' "$root/scripts/build-web.sh")
+exact_dir=${EXACT:-$root/../exact}
+EXACT=$(cd "$exact_dir" && pwd) || { echo "Check out Exact $pin in $exact_dir first" >&2; exit 1; }
 if [ -n "${EXACT_BUNDLETOOL:-}" ]; then
   bundletool_dir=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)
   EXACT_BUNDLETOOL=$bundletool_dir/$(basename "$EXACT_BUNDLETOOL")
@@ -31,7 +33,6 @@ if [ -n "${EXACT_BUNDLETOOL:-}" ]; then
 fi
 cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
-pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)

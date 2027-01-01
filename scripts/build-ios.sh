@@ -10,10 +10,11 @@ set -euo pipefail
 export API_BASE_URL=${API_BASE_URL:-https://bmanquen-inventory-management.expo.app/api}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-EXACT=$(cd "${EXACT:-$root/../exact}" && pwd)
+pin=$(sed -n 's/^EXACT_COMMIT=//p' "$root/scripts/build-web.sh")
+exact_dir=${EXACT:-$root/../exact}
+EXACT=$(cd "$exact_dir" && pwd) || { echo "Check out Exact $pin in $exact_dir first" >&2; exit 1; }
 cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
-pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
 [ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)
