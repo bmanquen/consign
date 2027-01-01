@@ -14,7 +14,6 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 find_exact "$root"
 cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
-[ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)
 stage "$out/consign"
