@@ -16,7 +16,8 @@ fi
 # Play refuses a versionCode at or below any it has taken, on any track.
 : "${EXACT_BUILD_NUMBER:?Set EXACT_BUILD_NUMBER above every versionCode uploaded to Play}"
 export API_BASE_URL=${API_BASE_URL:-https://bmanquen-inventory-management.expo.app/api}
-EXACT_KEYSTORE=$(cd "$(dirname "$EXACT_KEYSTORE")" && pwd)/$(basename "$EXACT_KEYSTORE")
+keystore_dir=$(cd "$(dirname "$EXACT_KEYSTORE")" && pwd)
+EXACT_KEYSTORE=$keystore_dir/$(basename "$EXACT_KEYSTORE")
 export EXACT_STORE_KEYSTORE=$EXACT_KEYSTORE EXACT_STORE_ALIAS=$EXACT_KEY_ALIAS EXACT_STORE_PASSWORD=$EXACT_KEYSTORE_PASSWORD
 : "${EXACT_STORE_CERT_SHA256:?Set EXACT_STORE_CERT_SHA256 to the SHA-256 of the Play upload certificate}"
 export EXACT_STORE_CERT_SHA256
@@ -33,7 +34,8 @@ if [ -z "${EXACT_BUNDLETOOL:-}" ]; then
   export EXACT_BUNDLETOOL="$out/bundletool-all-1.18.3.jar"
   curl -fsSL -o "$EXACT_BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 fi
-EXACT_BUNDLETOOL=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)/$(basename "$EXACT_BUNDLETOOL")
+bundletool_dir=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)
+EXACT_BUNDLETOOL=$bundletool_dir/$(basename "$EXACT_BUNDLETOOL")
 export EXACT_BUNDLETOOL
 mkdir "$out/consign"
 cp -R app.contract app.forma app.json PrivacyInfo.xcprivacy assets "$out/consign/"
