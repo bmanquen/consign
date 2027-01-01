@@ -16,28 +16,34 @@ fi
 # Play refuses a versionCode at or below any it has taken, on any track.
 : "${EXACT_BUILD_NUMBER:?Set EXACT_BUILD_NUMBER above every versionCode uploaded to Play}"
 export API_BASE_URL=${API_BASE_URL:-https://bmanquen-inventory-management.expo.app/api}
-EXACT_KEYSTORE=$(cd "$(dirname "$EXACT_KEYSTORE")" && pwd)/$(basename "$EXACT_KEYSTORE")
+keystore_dir=$(cd "$(dirname "$EXACT_KEYSTORE")" && pwd)
+EXACT_KEYSTORE=$keystore_dir/$(basename "$EXACT_KEYSTORE")
 export EXACT_STORE_KEYSTORE=$EXACT_KEYSTORE EXACT_STORE_ALIAS=$EXACT_KEY_ALIAS EXACT_STORE_PASSWORD=$EXACT_KEYSTORE_PASSWORD
 : "${EXACT_STORE_CERT_SHA256:?Set EXACT_STORE_CERT_SHA256 to the SHA-256 of the Play upload certificate}"
 export EXACT_STORE_CERT_SHA256
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/scripts/stage.sh"
+find_exact "$root"
+if [ -n "${EXACT_BUNDLETOOL:-}" ]; then
+  bundletool_dir=$(cd "$(dirname "$EXACT_BUNDLETOOL")" && pwd)
+  EXACT_BUNDLETOOL=$bundletool_dir/$(basename "$EXACT_BUNDLETOOL")
+  export EXACT_BUNDLETOOL
+fi
 cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
-EXACT=${EXACT:-$root/../exact}
-pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
-[ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)
 if [ -z "${EXACT_BUNDLETOOL:-}" ]; then
   export EXACT_BUNDLETOOL="$out/bundletool-all-1.18.3.jar"
   curl -fsSL -o "$EXACT_BUNDLETOOL" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 fi
-python3 -B "$EXACT/toolchain/mobile_worker.py" android "$root" --icon assets/icon/icon-1024.png \
+stage "$root" "$out/consign"
+python3 -B "$EXACT/toolchain/mobile_worker.py" android "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/module" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")
-"$EXACT/target/debug/exact" release android --store-input "$out/module" --expect "$approval" \
-  --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/play" --json > "$out/release.json"
+(cd "$out/consign" && "$EXACT/target/debug/exact" release android --store-input "$out/module" --expect "$approval" \
+  --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/play" --json) > "$out/release.json"
 aab=$(bun -p "require('$out/release.json').artifacts.map(a => a.path).find(p => p.endsWith('.aab'))")
 mkdir -p target
 cp "$aab" target/CoopInventory.aab

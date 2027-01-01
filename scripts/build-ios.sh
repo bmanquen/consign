@@ -10,17 +10,18 @@ set -euo pipefail
 export API_BASE_URL=${API_BASE_URL:-https://bmanquen-inventory-management.expo.app/api}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/scripts/stage.sh"
+find_exact "$root"
 cd "$root"
 version=${EXACT_VERSION:-$(bun -p 'require("./app.json").app.version')}
-EXACT=${EXACT:-$root/../exact}
-pin=$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)
-[ "$(git -C "$EXACT" rev-parse HEAD)" = "$pin" ] || { echo "Check out Exact $pin in $EXACT first" >&2; exit 1; }
 (cd "$EXACT" && cargo build --locked -p exact-cli --bin exact)
 out=$(mktemp -d)
-python3 -B "$EXACT/toolchain/mobile_worker.py" ios "$root" --icon assets/icon/icon-1024.png --privacy PrivacyInfo.xcprivacy \
+stage "$root" "$out/consign"
+cp PrivacyInfo.xcprivacy "$out/consign/"
+python3 -B "$EXACT/toolchain/mobile_worker.py" ios "$out/consign" --icon "$out/consign/assets/icon/icon-1024.png" --privacy "$out/consign/PrivacyInfo.xcprivacy" \
   --version "$version" --build-number "$EXACT_BUILD_NUMBER" --out "$out/device-input" > "$out/worker.json"
 approval=$(bun -p "require('$out/worker.json').expect")
-"$EXACT/target/debug/exact" release ios --store-input "$out/device-input" --expect "$approval" --out "$out/ios-store" --json > "$out/release.json"
+(cd "$out/consign" && "$EXACT/target/debug/exact" release ios --store-input "$out/device-input" --expect "$approval" --out "$out/ios-store" --json) > "$out/release.json"
 ipa=$(bun -p "require('$out/release.json').artifacts.map(a => a.path).find(p => p.endsWith('.ipa'))")
 mkdir -p target
 cp "$ipa" target/CoopInventory.ipa
