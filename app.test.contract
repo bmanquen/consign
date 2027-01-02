@@ -1736,6 +1736,24 @@ test "the 201st change waiting on a device is refused and says why"
   tap "plus-1"
   expect state outbox.length == 200
   expect state dropped == "200 changes are waiting to go out. Connect to the internet to save more."
+  tap "tab-products"
+  clock settle
+  type "new-products" "Decaf"
+  tap "add-products"
+  expect state outbox.length == 200
+  expect text "add-note-products" == "200 changes are waiting to go out. Connect to the internet to save more."
+
+test "Add with nothing typed says so instead of doing nothing"
+  stored code "tok-1"
+  stored email "admin@example.com"
+  clock data
+  tap "tab-products"
+  clock settle
+  tap "add-products"
+  expect state outbox.length == 0
+  expect text "add-note-products" == "Type a product name first."
+  type "new-products" "Decaf"
+  expect text "add-note-products" == ""
 
 test "a tap whose reply was lost isn't counted twice when the next poll reads the new count"
   stored code "tok-1"

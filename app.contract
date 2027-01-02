@@ -711,9 +711,9 @@ component App:
   derive dupProduct = match first(products.items.filter(p => p.name.toLowerCase() == newProduct.trim().toLowerCase())) { case some(p) => p.name, case none => "" }
   derive dupStore = match first(stores.items.filter(s => s.name.toLowerCase() == askStore.trim().toLowerCase())) { case some(s) => s.id, case none => "" }
   // What each add field says under it: the duplicate as you type, else why the last add of the name still there failed.
-  derive addFailed = !adding && addError != ""
-  derive productNote = dupProduct != "" ? `“${dupProduct}” is already on the list.` : addFailed && addingTo == "products" && newProduct.trim() == addedName ? addError : ""
-  derive storeNote = addFailed && addingTo == "stores" && askStore.trim() == addedName ? addError : ""
+  derive addFailed = !adding && (addError != "" || (lastWrite == "added" && dropped != ""))
+  derive productNote = dupProduct != "" ? `“${dupProduct}” is already on the list.` : addFailed && addingTo == "products" && newProduct.trim() == addedName ? (addError != "" ? addError : dropped) : ""
+  derive storeNote = addFailed && addingTo == "stores" && askStore.trim() == addedName ? (addError != "" ? addError : dropped) : ""
   derive storeMatches = stores.items.filter(s => s.name.toLowerCase().includes(storeQuery.trim().toLowerCase()))
 
   // Other people's changes arrive by polling, every 10 s as in the React Native app.
@@ -1174,6 +1174,10 @@ component App:
       addingTo = list
       addedName = name
       save(Change(id=id, code=code, kind="add", list=list, name=name))
+    elif name == "" && !adding:
+      addingTo = list
+      addedName = ""
+      addError = list == "products" ? "Type a product name first." : "Type a store name first."
   action addDone(error: string):
     addError = error
     if error == "":
